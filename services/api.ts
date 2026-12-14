@@ -350,10 +350,6 @@ export const api = {
     return handleResponse(res);
   },
 
-  getWhatsAppMessages: async (chatId: string, limit: number = 50): Promise<any[]> => {
-    const res = await fetch(`${API_URL}/whatsapp/messages/${encodeURIComponent(chatId)}?limit=${limit}`, { headers: getAuthHeader() });
-    return handleResponse(res);
-  },
 
   sendWhatsAppChat: async (payload: { chatId: string, message?: string, media?: File }): Promise<any> => {
     const formData = new FormData();

@@ -10,6 +10,7 @@ import { assertAuthConfigured } from './server/middleware/auth.js';
 import { seedAdminIfEmpty } from './server/services/agents.js';
 import { migrateConversations } from './server/services/conversations.js';
 import { setupRoutes } from './server/routes/index.js';
+import { UPLOAD_MAX_MB } from './server/middleware/upload.js';
 import { startCron } from './server/services/cronService.js';
 import { recoverAllWaClients, startInstanceHeartbeat, shutdownWaClients } from './server/services/whatsappService.js';
 
@@ -35,6 +36,14 @@ app.use(express.static(path.join(ROOT_DIR, 'dist')));
 // setupRoutes registra, na ordem original:
 //   /api/ai/chat -> /api/login -> /api/pendencies (auth) -> gate global -> demais rotas
 setupRoutes(app);
+
+// Upload acima do limite (multer) -> resposta clara em vez de 500 genérico.
+app.use((err, req, res, next) => {
+    if (err && err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: `Arquivo grande demais (máximo ${UPLOAD_MAX_MB} MB).` });
+    }
+    next(err);
+});
 
 // --- Rota Catch-All para servir o React corretamente ---
 app.get(/.*/, (req, res) => {

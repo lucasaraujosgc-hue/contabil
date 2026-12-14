@@ -4,10 +4,10 @@ import fs from 'fs';
 import { DATA_DIR } from '../config.js';
 import { log } from '../logger.js';
 import { getDb } from '../db/index.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdmin } from '../middleware/auth.js';
 import { upload } from '../middleware/upload.js';
 import { waClients } from '../state/waState.js';
-import { getWaClientWrapper, upsertContactCache, saveMessagesToDb, MessageMedia, safeSendMessage, isSettling, settleRemainingMin } from '../services/whatsappService.js';
+import { getWaClientWrapper, upsertContactCache, saveMessagesToDb, MessageMedia, safeSendMessage, isSettling, settleRemainingMin, killClient, isClientHealthy } from '../services/whatsappService.js';
 import { ai, processAI } from '../services/aiService.js';
 import { markViewing, stopViewing } from '../services/presence.js';
 import { waSenderConfig } from '../services/agents.js';
@@ -35,14 +35,16 @@ router.delete('/whatsapp/viewing/:chatId', (req, res) => {
 
 router.get('/whatsapp/status', (req, res) => { 
     const wrapper = getWaClientWrapper(req.user);
-    res.json({ 
-        status: wrapper.status, 
-        qr: wrapper.qr, 
-        info: wrapper.info 
+    res.json({
+        status: wrapper.status,
+        qr: wrapper.qr,
+        info: wrapper.info,
+        healthy: isClientHealthy(wrapper.client),
     }); 
 });
 
-router.post('/whatsapp/disconnect', async (req, res) => { 
+// Deslogar / resetar a sessão do escritório: só administrador.
+router.post('/whatsapp/disconnect', requireAdmin, async (req, res) => {  
     try { 
         const wrapper = getWaClientWrapper(req.user);
         if (wrapper.client) {
@@ -64,79 +66,20 @@ router.get('/whatsapp/events', (req, res) => {
     const username = req.user;
     const wrapper = getWaClientWrapper(username);
     if (!wrapper) return res.end();
+    res.setHeader('X-Accel-Buffering', 'no'); // proxies não seguram o fluxo
+    res.flushHeaders?.();
+    res.write(': conectado\n\n');
     wrapper.sseClients.push(res);
+    // Sem tráfego o proxy (EasyPanel/Traefik) derruba a conexão ociosa e o painel
+    // para de atualizar sem aviso. Um comentário SSE a cada 25s mantém viva.
+    const beat = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) {} }, 25000);
     req.on('close', () => {
+        clearInterval(beat);
+        // a entrada pode ter sido trocada (reconexão/reset): limpa da atual
+        const cur = waClients[username];
+        if (cur) cur.sseClients = cur.sseClients.filter(c => c !== res);
         wrapper.sseClients = wrapper.sseClients.filter(c => c !== res);
     });
-});
-
-router.get('/whatsapp/messages/:chatId', authenticateToken, async (req, res) => {
-    try {
-        const wrapper = getWaClientWrapper(req.user);
-        if (!wrapper || wrapper.status !== 'connected') return res.status(400).json({error: 'Not connected'});
-        if (isSettling(wrapper)) return res.json([]); // histórico ao vivo só depois da acomodação
-        
-        let chat;
-        try {
-            chat = await wrapper.client.getChatById(req.params.chatId);
-        } catch (err) {
-            return res.json([]);
-        }
-
-        const limitParam = parseInt(req.query.limit) || 50;
-        const messages = await chat.fetchMessages({limit: Math.min(limitParam, 300)});
-
-        const mapped = messages.map(m => ({
-            id: m.id._serialized,
-            from: m.from,
-            to: m.to,
-            body: m.body,
-            timestamp: m.timestamp,
-            hasMedia: m.hasMedia,
-            type: m.type,
-            fromMe: m.fromMe
-        }));
-
-        const db = getDb(req.user);
-        if (db) {
-            const chatId = req.params.chatId;
-            const FORTY_FIVE_DAYS_AGO = Math.floor(Date.now() / 1000) - (45 * 24 * 3600);
-            const toSave = messages
-                .filter(m => m.timestamp >= FORTY_FIVE_DAYS_AGO)
-                .map(m => ({
-                    id: m.id._serialized,
-                    chatId,
-                    sender: m.from,
-                    timestamp: m.timestamp,
-                    body: m.body || '',
-                    fromMe: m.fromMe,
-                    hasMedia: m.hasMedia,
-                    type: m.type
-                }));
-            saveMessagesToDb(db, toSave);
-            for (const m of toSave) {
-                if (m.sender && !m.sender.includes('@g.us')) {
-                    try {
-                        const contact = await wrapper.client.getContactById(m.sender);
-                        const name = contact.name || contact.pushname || contact.number || m.sender;
-                        upsertContactCache(db, m.sender, name, m.sender.includes('@c.us') ? m.sender.replace('@c.us','') : null);
-                        await db.prepare("UPDATE whatsapp_messages SET contactName = ? WHERE chatId = ? AND sender = ?").run(name, chatId, m.sender);
-                    } catch (e) {}
-                }
-            }
-        }
-
-        res.json(mapped.map(m => ({
-            id: { _serialized: m.id, id: m.id },
-            from: m.from,
-            to: m.to,
-            body: m.body,
-            timestamp: m.timestamp,
-            hasMedia: m.hasMedia,
-            type: m.type,
-            fromMe: m.fromMe
-        })));
-    } catch(e) { res.status(500).json({error: e.message}); }
 });
 
 router.get('/whatsapp/messages-db/:chatId', authenticateToken, async (req, res) => {
@@ -231,53 +174,36 @@ router.post('/whatsapp/load-history/:chatId', authenticateToken, async (req, res
             }
         }
 
-        log(`[History] Iniciando busca de histórico 45 dias para: ${chatId}`);
+        log(`[History] Iniciando busca de histórico de ${safeDays} dias para: ${chatId}`);
 
-        const FORTY_FIVE_DAYS_AGO = Math.floor(Date.now() / 1000) - (45 * 24 * 3600);
+        const CUTOFF = Math.floor(Date.now() / 1000) - (safeDays * 24 * 3600);
+        const MAX_MSGS = 5000;
         const chat = await wrapper.client.getChatById(chatId);
 
-        let allMessages = [];
-        let seenIds = new Set();
+        // fetchMessages({ limit: N }) carrega mensagens mais antigas até ter N; não
+        // aceita cursor ("before" era ignorado e a busca nunca passava de 100). Então
+        // aumenta o limite até passar do período pedido ou o histórico acabar.
+        let limit = 100;
+        let batch = await chat.fetchMessages({ limit });
         let reachedLimit = false;
-
-        let fetchedBatch = await chat.fetchMessages({ limit: 100 });
-        let lastOldestId = null;
-
-        while (fetchedBatch && fetchedBatch.length > 0 && !reachedLimit) {
-            const currentOldest = fetchedBatch.reduce((o, m) => m.timestamp < o.timestamp ? m : o, fetchedBatch[0]);
-            if (lastOldestId && currentOldest.id._serialized === lastOldestId) {
-                log('[History] Loop detectado (API sem suporte a cursor before). Parando.');
-                break;
-            }
-            lastOldestId = currentOldest.id._serialized;
-
-            const inPeriod = fetchedBatch.filter(m => {
-                if (seenIds.has(m.id._serialized)) return false;
-                seenIds.add(m.id._serialized);
-                return m.timestamp >= FORTY_FIVE_DAYS_AGO;
-            });
-
-            allMessages = [...allMessages, ...inPeriod];
-            log(`[History] Batch: ${fetchedBatch.length} msgs | No período: ${inPeriod.length} | Acumulado: ${allMessages.length}`);
-
-            if (fetchedBatch.some(m => m.timestamp < FORTY_FIVE_DAYS_AGO)) {
-                reachedLimit = true;
-                break;
-            }
-
-            if (fetchedBatch.length < 100) break;
-            if (allMessages.length >= 3000) break;
-
-            try {
-                fetchedBatch = await chat.fetchMessages({
-                    limit: 100,
-                    before: currentOldest.id._serialized
-                });
-            } catch (cursorErr) {
-                log('[History] Cursor before não suportado, parando paginação.', cursorErr);
-                break;
-            }
+        while (batch.length >= limit && limit < MAX_MSGS) {
+            const oldest = batch.reduce((min, m) => (m.timestamp < min ? m.timestamp : min), Infinity);
+            if (oldest < CUTOFF) { reachedLimit = true; break; }
+            limit = Math.min(limit * 2, MAX_MSGS);
+            const next = await chat.fetchMessages({ limit });
+            if (next.length <= batch.length) { batch = next; break; } // histórico acabou
+            batch = next;
+            log(`[History] ${chatId}: ${batch.length} mensagens carregadas…`);
         }
+        if (batch.some((m) => m.timestamp < CUTOFF)) reachedLimit = true;
+
+        const seen = new Set();
+        const allMessages = batch.filter((m) => {
+            const id = m.id._serialized;
+            if (seen.has(id) || m.timestamp < CUTOFF) return false;
+            seen.add(id);
+            return true;
+        });
 
         const toSave = allMessages.map(m => ({
             id: m.id._serialized,
@@ -290,17 +216,17 @@ router.post('/whatsapp/load-history/:chatId', authenticateToken, async (req, res
             type: m.type
         }));
 
-        saveMessagesToDb(db, toSave);
+        await saveMessagesToDb(db, toSave);
 
-        for (const m of toSave) {
-            if (m.sender && !m.sender.includes('@g.us')) {
-                try {
-                    const contact = await wrapper.client.getContactById(m.sender);
-                    const name = contact.name || contact.pushname || contact.number || m.sender;
-                    upsertContactCache(db, m.sender, name, m.sender.includes('@c.us') ? m.sender.replace('@c.us','') : null);
-                    await db.prepare("UPDATE whatsapp_messages SET contactName = ? WHERE id = ?").run(name, m.id);
-                } catch (e) {}
-            }
+        // nome do contato: UMA consulta por remetente (antes era uma por mensagem)
+        const senders = [...new Set(toSave.map((m) => m.sender).filter((x) => x && !x.includes('@g.us')))];
+        for (const sender of senders) {
+            try {
+                const contact = await wrapper.client.getContactById(sender);
+                const name = contact.name || contact.pushname || contact.number || sender;
+                upsertContactCache(db, sender, name, sender.includes('@c.us') ? sender.replace('@c.us', '') : null);
+                await db.prepare("UPDATE whatsapp_messages SET contactName = ? WHERE chatId = ? AND sender = ?").run(name, chatId, sender);
+            } catch (e) {}
         }
 
         const now = Math.floor(Date.now() / 1000);
@@ -313,7 +239,7 @@ router.post('/whatsapp/load-history/:chatId', authenticateToken, async (req, res
             success: true,
             count: allMessages.length,
             reachedLimit,
-            sinceDays: 45
+            sinceDays: safeDays
         });
 
     } catch (e) {
@@ -329,6 +255,9 @@ router.post('/whatsapp/send-chat', upload.single('media'), async (req, res) => {
         const wrapper = getWaClientWrapper(req.user);
         if (!wrapper || !wrapper.client || wrapper.status !== 'connected') {
             return res.status(400).json({ error: 'WhatsApp não conectado.' });
+        }
+        if (!isClientHealthy(wrapper.client)) {
+            return res.status(409).json({ error: 'WhatsApp reconectando — tente de novo em alguns segundos.' });
         }
 
         // Envio manual por um colaborador logado -> prefixa com "*Nome:*" (negrito nativo do WhatsApp).
@@ -400,7 +329,8 @@ router.post('/whatsapp/transcribe/:msgId', authenticateToken, async (req, res) =
 
 router.post('/whatsapp/contact', async (req, res) => {
     try {
-        const { number } = req.body;
+        const { number } = req.body || {};
+        if (!number || !String(number).replace(/\D/g, '')) return res.status(400).json({ error: 'Informe o número.' });
         const wrapper = getWaClientWrapper(req.user);
         if (!wrapper || wrapper.status !== 'connected') return res.status(400).json({error: 'Not connected'});
         if (settlingBlock(wrapper, res)) return;
@@ -597,18 +527,17 @@ router.get('/whatsapp/chats', authenticateToken, async (req, res) => {
     } catch(e) { res.status(500).json({error: e.message}); }
 });
 
-router.post('/whatsapp/reset', async (req, res) => {
+router.post('/whatsapp/reset', requireAdmin, async (req, res) => {
     try {
         const username = req.user;
         log(`[WhatsApp Reset] Solicitado reset forçado para: ${username}`);
         
-        if (waClients[username] && waClients[username].client) {
-            try {
-                await waClients[username].client.destroy();
-                log(`[WhatsApp Reset] Cliente destruído.`);
-            } catch (e) {
-                log(`[WhatsApp Reset] Erro ao destruir cliente (ignorado): ${e.message}`);
-            }
+        const sse = waClients[username]?.sseClients || [];
+        if (waClients[username]) {
+            // garante que o navegador antigo morreu antes de apagar a sessão e criar
+            // outro — um Chromium sobrevivente vira "zumbi" (ver killClient)
+            await killClient(waClients[username].client, 15000);
+            log(`[WhatsApp Reset] Cliente encerrado.`);
             delete waClients[username];
         }
 
@@ -623,7 +552,8 @@ router.post('/whatsapp/reset', async (req, res) => {
             }
         }
 
-        getWaClientWrapper(username);
+        const fresh = getWaClientWrapper(username);
+        if (fresh) fresh.sseClients = sse; // as telas abertas continuam recebendo eventos
 
         res.json({ success: true, message: "Sessão resetada. Aguarde o novo QR Code." });
 

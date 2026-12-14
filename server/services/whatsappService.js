@@ -73,14 +73,32 @@ export const otherLiveInstance = () => {
     return null;
 };
 
+// Encerra um cliente DE VERDADE: destroy() com prazo e, se o Chromium não fechar,
+// mata o processo. Um navegador que sobrevive à troca de cliente vira "zumbi":
+// continua recebendo mensagens e, no próximo 'ready', marcava como conectado o
+// cliente NOVO — que ainda não tinha aberto página. Resultado: recebia normal e o
+// envio quebrava com "Cannot read properties of null (reading 'evaluate')".
+export const killClient = async (c, timeoutMs = 10000) => {
+    if (!c) return;
+    try { await Promise.race([c.destroy(), new Promise((r) => setTimeout(r, timeoutMs))]); } catch (e) { /* segue p/ o kill */ }
+    try {
+        const proc = c.pupBrowser?.process?.();
+        if (proc && proc.exitCode === null && proc.signalCode === null) {
+            proc.kill('SIGKILL');
+            log('[WhatsApp] Chromium não fechou a tempo — processo encerrado à força.');
+        }
+    } catch (e) { /* processo já saiu */ }
+};
+
+// Navegador vivo e página aberta = cliente utilizável.
+export const isClientHealthy = (c) => {
+    try { return !!(c && c.pupPage && !c.pupPage.isClosed() && c.pupBrowser?.isConnected?.()); } catch (e) { return false; }
+};
+
 // Encerramento limpo: fecha o Chromium direito (grava a sessão) antes de sair.
 export const shutdownWaClients = async () => {
     await Promise.all(Object.keys(waClients).map(async (u) => {
-        try {
-            if (waClients[u]?.client) {
-                await Promise.race([waClients[u].client.destroy(), new Promise((r) => setTimeout(r, 8000))]);
-            }
-        } catch (e) {}
+        try { await killClient(waClients[u]?.client, 8000); } catch (e) {}
     }));
     stopInstanceHeartbeat();
 };
@@ -126,14 +144,8 @@ export const restartWaClient = (username, reason = '') => {
     setTimeout(async () => {
         const old = waClients[username];
         const sse = old?.sseClients || [];
-        try {
-            if (old?.client) {
-                await Promise.race([
-                    old.client.destroy(),
-                    new Promise((r) => setTimeout(r, 15000)),
-                ]);
-            }
-        } catch (e) { log(`[WhatsApp Recover] erro ao destruir cliente antigo (ignorado): ${e.message}`); }
+        try { await killClient(old?.client, 15000); }
+        catch (e) { log(`[WhatsApp Recover] erro ao encerrar cliente antigo (ignorado): ${e.message}`); }
         delete waClients[username];
         st.pending = false;
         try {
@@ -143,15 +155,26 @@ export const restartWaClient = (username, reason = '') => {
     }, delay);
 };
 
+// Chamado quando sobra uma rejeição não tratada vinda do Puppeteer/lib. Antes
+// reiniciava TODOS os clientes — inclusive um saudável, por causa de qualquer
+// evaluate perdido. Agora só reinicia se o navegador/página de fato morreu; um
+// cliente que ainda está abrindo o navegador (sem pupBrowser) não é tocado.
 export const recoverAllWaClients = (reason) => {
-    for (const username of Object.keys(waClients)) restartWaClient(username, reason);
+    for (const username of Object.keys(waClients)) {
+        const c = waClients[username]?.client;
+        if (c && (!c.pupBrowser || isClientHealthy(c))) {
+            log(`[WhatsApp Recover] ${username}: nada a fazer (${reason.slice(0, 80)}) — cliente ${c.pupBrowser ? 'saudável' : 'ainda iniciando'}.`);
+            continue;
+        }
+        restartWaClient(username, reason);
+    }
 };
 
 // --- HELPER: Robust WhatsApp Send ---
 export const safeSendMessage = async (client, chatId, content, options = {}) => {
     log(`[WhatsApp] Tentando enviar mensagem para: ${chatId}`);
     try {
-        if (!client) throw new Error("Client é null");
+        if (!client || !client.pupPage) throw new Error('WhatsApp reconectando — tente de novo em alguns segundos.');
 
         const safeOptions = { 
             ...options, 
@@ -323,7 +346,27 @@ export const getWaClientWrapper = (username) => {
         // ============================================================
         // SEÇÃO 2 — handler 'message' (mensagens RECEBIDAS)
         // ============================================================
+        // Este cliente ainda é o atual? Um cliente substituído (troca na reconexão ou
+        // no reset) que continuar vivo NÃO pode mexer no estado da sessão nova.
+        const isCurrent = () => waClients[username]?.client === client;
+        let staleHandled = false;
+        const onStale = (ev) => {
+            if (staleHandled) return true;
+            staleHandled = true;
+            log(`[WhatsApp] Cliente antigo (já substituído) continuava vivo e emitiu '${ev}' — encerrando esse navegador.`);
+            killClient(client).then(() => {
+                const cur = waClients[username];
+                // o zumbi pode ter impedido o atual de abrir (perfil preso): religa
+                if (cur && cur.status === 'error') {
+                    if (restartState[username]) restartState[username].attempts = 0;
+                    restartWaClient(username, 'cliente antigo encerrado; religando o atual');
+                }
+            });
+            return true;
+        };
+
         client.on('message', async (msg) => {
+            if (!isCurrent()) return onStale('message');
             if (msg.from.includes('@g.us') || msg.to.includes('@g.us') || msg.isStatus || (msg.id && msg.id.remote && msg.id.remote.includes('@g.us'))) {
                 return;
             }
@@ -474,6 +517,7 @@ export const getWaClientWrapper = (username) => {
         // SEÇÃO 3 — handler 'message_create' (mensagens ENVIADAS)
         // ============================================================
         client.on('message_create', async (msg) => {
+            if (!isCurrent()) return onStale('message_create');
             if (msg.fromMe) {
                 const chatId = msg.to;
                 let contactName = null;
@@ -644,6 +688,7 @@ export const getWaClientWrapper = (username) => {
         setTimeout(() => clearInterval(earlyAttach), 120000);
 
         client.on('qr', (qr) => {
+            if (!isCurrent()) return onStale('qr');
             attachPageDiagnostics();
             // QR na tela = não há pareamento ativo; o próximo 'ready' será um pareamento NOVO
             waClients[username].sawQr = true;
@@ -659,6 +704,7 @@ export const getWaClientWrapper = (username) => {
         let seededOnce = false;
         let readyCount = 0;
         client.on('ready', async () => {
+            if (!isCurrent()) return onStale('ready');
             // A lib emite 'authenticated' + 'ready' a CADA mudança de Socket.hasSynced,
             // sem olhar o valor. No logout o WhatsApp Web zera hasSynced (clearState),
             // então chega um 'ready' espúrio que na verdade é o INÍCIO do logout.
@@ -734,10 +780,12 @@ export const getWaClientWrapper = (username) => {
         });
 
         client.on('authenticated', () => {
+            if (!isCurrent()) return onStale('authenticated');
             log(`[WhatsApp Event] Autenticado (${username})`);
         });
 
         client.on('auth_failure', (msg) => {
+            if (!isCurrent()) return onStale('auth_failure');
             log(`[WhatsApp Event] FALHA DE AUTENTICAÇÃO (${username}): ${msg}`);
             waClients[username].status = 'error';
         });
