@@ -31,17 +31,20 @@ kanban multiatendimento. Tudo já está em `main`.
 assertAuthConfigured()   -> exige JWT_SECRET em produção
 await initDb()            -> roda server/db/schema.sql (idempotente)
 await seedAdminIfEmpty()  -> cria o admin de USERS[0]/PASSWORDS[0] se a tabela agents está vazia
+await seedQuickReplies()  -> respostas prontas iniciais (uma vez; flag em app_config)
 express() + trust proxy
 setupRoutes(app)          -> ordem importa (abaixo)
 app.get(/.*/, ...)        -> SPA fallback (só p/ paths que não começam com /api)
 startCron()               -> setInterval 60s (mensagens agendadas)
+startDocRequestsCron()    -> a cada 5 min: cobrança automática de documentos (se ligada)
 app.listen(PORT)
 ```
 
 **Ordem das rotas** (`server/routes/index.js`), não mude:
 `/api/ai/chat` (auth própria) → `/api/login` etc. (público) → `/api/pendencies`
 (auth) → **`app.use('/api', authenticateToken)` (gate global)** → agents, documents,
-settings, companies, tasks, scheduled, whatsapp.
+settings, companies, scheduled, whatsapp, kanban, inbox, admin, quick-replies,
+doc-requests, prefs.
 
 ## O wrapper de banco — LEIA ANTES DE MEXER EM QUALQUER QUERY
 
@@ -151,6 +154,41 @@ de migration — `CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ... ADD COLUMN IF N
 - **Timestamp no card**: `shortStamp(lastActivityAt)` em `conversations.ts`
   (`"14:32"` hoje / `"ontem 14:32"` / `"05/03 14:32"`); `✓✓` azul (`CheckCheck`)
   quando `lastMessageFromMe`.
+
+## Tarefas (Microsoft To Do), notificações, respostas prontas e cobranças
+
+- **Tarefas = Microsoft To Do direto do navegador** (`services/msTodo.ts`, MSAL v5 +
+  Graph). Nada de token Microsoft no servidor. Login por popup; a página de retorno é
+  `ms-auth.html` (entrada extra do Vite, chama `broadcastResponseToMainFrame`). Client
+  ID/tenant em `user_settings.msTodoClientId/msTodoTenant` (aba Usuário → Microsoft To
+  Do). A tabela antiga `tasks` ficou no banco, sem uso.
+- **Fechamento mensal** (`services/todoClosing.ts`): cria a lista "Fechamento MM/AAAA"
+  com uma tarefa por empresa + passos (checklistItems). Config por colaborador em
+  `agent_prefs` (`todo_closing`, `todo_closing_done`). Roda no navegador: no dia
+  configurado, pela verificação do To Do da central de notificações (Web Locks evita
+  duas abas). Idempotente pelo nome da lista + título da tarefa.
+- **Central de notificações** (`components/notify/NotificationCenter.tsx`): uma única
+  conexão SSE por aba em `services/liveEvents.ts` (o Kanban usa a mesma). Eventos:
+  `whatsapp_message`, `conversation_update`, `conversation_deleted`,
+  `whatsapp_status` (emitido nas mudanças de conexão), `doc_request_update`.
+  Navegação entre telas: `services/appNav.ts` (`openChat`, `navigateTo`); link
+  `/?chat=<id>` abre a conversa.
+- **Respostas prontas** (`/atalho` no campo do chat): tabela `quick_replies`
+  (`owner_id` null = do escritório, só admin edita), rotas em
+  `server/routes/quickReplies.js`. Variáveis trocadas no navegador
+  (`services/quickReplies.ts`); `GET /quick-replies/context` liga a conversa à empresa
+  pelo número (`server/services/companyMatch.js`: DDD + 8 últimos dígitos).
+- **Cobrança de documentos** (`server/services/docRequests.js`, tela Cobranças):
+  `doc_requests` (1 por empresa+competência) + `doc_request_events`. Config em
+  `app_config['doc_requests']` (**desligada por padrão**). Regras: no máximo 1
+  mensagem/empresa/dia; manda só o estágio mais recente (cobrança criada atrasada não
+  dispara os anteriores); geração automática não acontece se o prazo do mês já passou;
+  WhatsApp fora do ar → adia até 16h, depois manda só o e-mail; 8–20s entre envios.
+  Arquivo (document/image) recebido de empresa com cobrança pendente encerra a mais
+  recente (gancho `inboundHooks` em `state/waState.js` — sem import circular). Guarda
+  o chat real do envio (`chat_ids`, inclui `@lid`) para reconhecer a resposta.
+- Configs novas fora do blob `user_settings`: `app_config` (global) e `agent_prefs`
+  (por colaborador), helpers em `server/services/appConfig.js`.
 
 ## Não quebrar
 

@@ -12,6 +12,8 @@ import { migrateConversations } from './server/services/conversations.js';
 import { setupRoutes } from './server/routes/index.js';
 import { UPLOAD_MAX_MB } from './server/middleware/upload.js';
 import { startCron } from './server/services/cronService.js';
+import { startDocRequestsCron } from './server/services/docRequests.js';
+import { seedQuickReplies } from './server/routes/quickReplies.js';
 import { recoverAllWaClients, startInstanceHeartbeat, shutdownWaClients } from './server/services/whatsappService.js';
 
 log("Servidor iniciando...");
@@ -21,6 +23,7 @@ assertAuthConfigured();
 await initDb();
 await seedAdminIfEmpty(getDb());
 await migrateConversations(getDb());
+await seedQuickReplies(getDb());
 
 const app = express();
 app.set('trust proxy', Number(process.env.TRUST_PROXY || 1));
@@ -52,6 +55,7 @@ app.get(/.*/, (req, res) => {
 
 // --- CRON JOB ---
 startCron();
+startDocRequestsCron(); // cobrança automática de documentos (a cada 5 min, se ligada)
 
 // Rejeições não tratadas vindas do whatsapp-web.js / Puppeteer (ex.: timeout ao
 // reinjetar depois que a página do WhatsApp recarrega) derrubavam o processo

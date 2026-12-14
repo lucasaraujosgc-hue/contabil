@@ -7,7 +7,7 @@ import os from 'os';
 import { DATA_DIR, UPLOADS_DIR } from '../config.js';
 import { log } from '../logger.js';
 import { getDb } from '../db/index.js';
-import { waClients, broadcastWaEvent } from '../state/waState.js';
+import { waClients, broadcastWaEvent, inboundHooks } from '../state/waState.js';
 import { touchConversation } from './conversations.js';
 import { installWaLogTap, parseWaTapLine } from './waLogTap.js';
 
@@ -401,6 +401,9 @@ export const getWaClientWrapper = (username) => {
                 contactName: contactName
             };
             broadcastWaEvent(username, 'whatsapp_message', msgPayload);
+            for (const hook of inboundHooks) {
+                try { hook(username, msg, chatId); } catch (e) { log('[WhatsApp] gancho de mensagem recebida falhou', e); }
+            }
 
             if (db) {
                 saveMessageToDb(db, {

@@ -239,3 +239,68 @@ CREATE TABLE IF NOT EXISTS wa_conversation_events (
   created_at  TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_wa_conv_events_chat ON wa_conversation_events(chat_id, created_at);
+
+-- ── Configurações gerais em chave/valor (JSON) ───────────────────────────────
+-- Para configs novas que não devem morar no blob user_settings (que o Settings
+-- regrava inteiro a cada "Salvar").
+CREATE TABLE IF NOT EXISTS app_config (
+  key         TEXT PRIMARY KEY,
+  value       TEXT,
+  updated_at  TIMESTAMPTZ DEFAULT now()
+);
+
+-- Preferências por colaborador em chave/valor (JSON). Ex.: checklist de fechamento.
+CREATE TABLE IF NOT EXISTS agent_prefs (
+  agent_id    INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  key         TEXT NOT NULL,
+  value       TEXT,
+  updated_at  TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (agent_id, key)
+);
+
+-- ── Respostas prontas do chat ("/atalho") ────────────────────────────────────
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id          SERIAL PRIMARY KEY,
+  shortcut    TEXT NOT NULL,                 -- sem a barra, minúsculo
+  title       TEXT,
+  body        TEXT NOT NULL,
+  owner_id    INTEGER REFERENCES agents(id) ON DELETE CASCADE,  -- null = do escritório (todos veem)
+  created_by  INTEGER,
+  uses        INTEGER NOT NULL DEFAULT 0,
+  updated_at  TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_quick_replies_owner ON quick_replies(owner_id);
+
+-- ── Cobrança automática de documentos do cliente ─────────────────────────────
+-- Uma cobrança por empresa por competência. Lembretes nos dias configurados
+-- (ex.: 5 e 2 dias antes e no vencimento), por WhatsApp e/ou e-mail, até o
+-- cliente mandar arquivo pelo WhatsApp ou alguém marcar como recebido.
+CREATE TABLE IF NOT EXISTS doc_requests (
+  id             SERIAL PRIMARY KEY,
+  company_id     INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  competence     TEXT NOT NULL,                 -- MM/YYYY
+  items          TEXT NOT NULL DEFAULT '[]',    -- JSON: ["Extrato bancário", ...]
+  due_date       TEXT NOT NULL,                 -- YYYY-MM-DD
+  status         TEXT NOT NULL DEFAULT 'pending', -- pending | received | cancelled
+  stages_sent    TEXT NOT NULL DEFAULT '[]',    -- JSON: dias relativos já tratados (ex.: [-5,-2])
+  last_sent_at   TIMESTAMPTZ,
+  last_error     TEXT,
+  chat_ids       TEXT NOT NULL DEFAULT '[]',    -- JSON: chats usados no envio (inclui @lid)
+  received_at    TIMESTAMPTZ,
+  received_via   TEXT,                          -- whatsapp | manual
+  received_note  TEXT,
+  created_by     INTEGER,
+  created_at     TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (company_id, competence)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_requests_status ON doc_requests(status, competence);
+
+CREATE TABLE IF NOT EXISTS doc_request_events (
+  id          SERIAL PRIMARY KEY,
+  request_id  INTEGER NOT NULL REFERENCES doc_requests(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,       -- created | sent | failed | received | reopened | cancelled
+  detail      TEXT,
+  agent_name  TEXT,
+  created_at  TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_doc_request_events_req ON doc_request_events(request_id, created_at);

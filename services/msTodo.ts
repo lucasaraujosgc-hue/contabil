@@ -170,6 +170,11 @@ const graph = async (path: string, init: RequestInit = {}, interactive = false):
   });
   let res = await call(await getToken(interactive));
   if (res.status === 401) res = await call(await getToken(interactive, true));
+  for (let i = 0; res.status === 429 && i < 4; i++) {
+    const wait = Math.min(30, Number(res.headers.get('Retry-After')) || 3 * (i + 1));
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    res = await call(await getToken(interactive));
+  }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -192,7 +197,7 @@ const OPEN_FILTER = `$filter=${encodeURIComponent("status ne 'completed'")}`;
 
 export const listTodoTasks = async (
   listId: string,
-  opts: { completed?: boolean; max?: number; interactive?: boolean } = {},
+  opts: { completed?: boolean; all?: boolean; max?: number; interactive?: boolean } = {},
 ): Promise<TodoTask[]> => {
   const max = opts.max ?? 500;
   const base = `/me/todo/lists/${encodeURIComponent(listId)}/tasks?$top=100`;
@@ -206,6 +211,7 @@ export const listTodoTasks = async (
     }
     return out;
   };
+  if (opts.all) return collect(base);
   if (opts.completed) {
     const all = await collect(base);
     return all.filter((t) => t.status === 'completed');
@@ -267,6 +273,27 @@ export const deleteTodoTask = async (listId: string, taskId: string) => {
   await graph(`/me/todo/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
   notifyChanged();
 };
+
+export const createTodoList = async (displayName: string): Promise<TodoList> => {
+  const r = await graph('/me/todo/lists', { method: 'POST', body: JSON.stringify({ displayName }) });
+  notifyChanged();
+  return r as TodoList;
+};
+
+// ── Passos (checklist) de uma tarefa ─────────────────────────────────────────
+export interface ChecklistItem { id: string; displayName: string; isChecked: boolean }
+
+const checklistPath = (listId: string, taskId: string) =>
+  `/me/todo/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}/checklistItems`;
+
+export const listChecklist = async (listId: string, taskId: string): Promise<ChecklistItem[]> =>
+  ((await graph(checklistPath(listId, taskId)))?.value || []) as ChecklistItem[];
+
+export const addChecklistItem = (listId: string, taskId: string, displayName: string, isChecked = false): Promise<ChecklistItem> =>
+  graph(checklistPath(listId, taskId), { method: 'POST', body: JSON.stringify({ displayName, isChecked }) });
+
+export const setChecklistItem = (listId: string, taskId: string, itemId: string, isChecked: boolean): Promise<ChecklistItem> =>
+  graph(`${checklistPath(listId, taskId)}/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: JSON.stringify({ isChecked }) });
 
 // ── Helpers de exibição ──────────────────────────────────────────────────────
 /** Data de vencimento como YYYY-MM-DD (ou null). */

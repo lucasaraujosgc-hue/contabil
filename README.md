@@ -1,7 +1,7 @@
 # Contábil Manager Pro
 
 Sistema de gestão de um escritório de contabilidade: portal único com **kanban de
-atendimento no WhatsApp**, gestão de empresas/documentos, tarefas no Microsoft To Do, envio de guias
+atendimento no WhatsApp**, gestão de empresas/documentos, tarefas e fechamento mensal no Microsoft To Do, respostas prontas no chat, cobrança automática de documentos, envio de guias
 por e-mail e WhatsApp, assistente de IA e integração com a Receita (SERPRO).
 Multiusuário — um admin + colaboradores com permissões por aba.
 

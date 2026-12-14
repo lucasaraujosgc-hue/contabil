@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ListTodo, Loader2, RefreshCw, ExternalLink, LogOut, Plus, Star, Trash2, Pencil, Bell,
   CheckCircle2, Circle, MessageCircle, Search, ChevronDown, ChevronRight, X, Settings as SettingsIcon,
+  ListChecks, CalendarCheck,
 } from 'lucide-react';
 import {
   TodoList, TodoTask, listTodoLists, listTodoTasks, defaultList, createTodoTask, completeTodoTask,
   updateTodoTask, deleteTodoTask, connectTodo, disconnectTodo, dueDateOf, reminderOf, notesOf,
   chatLinkOf, todayStr, toLocalDate, todoWebUrl, TodoLoginRequired, onTodoChanged, friendlyMsError,
+  ChecklistItem, listChecklist, setChecklistItem,
 } from '../../services/msTodo';
+import ClosingModal from './ClosingModal';
 import { openChat, navigateTo } from '../../services/appNav';
 import { auth } from '../../services/api';
 import TodoTaskModal, { rememberList, rememberedList } from './TodoTaskModal';
@@ -46,6 +49,21 @@ const TodoPage: React.FC<Props> = ({ compact, onClose }) => {
   const [editing, setEditing] = useState<TodoTask | null>(null);
   const [creating, setCreating] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [steps, setSteps] = useState<Record<string, ChecklistItem[] | null>>({});   // null = carregando
+  const [closingOpen, setClosingOpen] = useState(false);
+
+  const toggleSteps = async (t: TodoTask) => {
+    if (t.id in steps) { setSteps((s) => { const n = { ...s }; delete n[t.id]; return n; }); return; }
+    setSteps((s) => ({ ...s, [t.id]: null }));
+    try { const items = await listChecklist(listId, t.id); setSteps((s) => (t.id in s ? { ...s, [t.id]: items } : s)); }
+    catch (e) { handleErr(e); setSteps((s) => { const n = { ...s }; delete n[t.id]; return n; }); }
+  };
+  const checkStep = async (t: TodoTask, it: ChecklistItem) => {
+    const v = !it.isChecked;
+    setSteps((s) => ({ ...s, [t.id]: (s[t.id] || []).map((x) => (x.id === it.id ? { ...x, isChecked: v } : x)) }));
+    try { await setChecklistItem(listId, t.id, it.id, v); }
+    catch (e) { handleErr(e); setSteps((s) => ({ ...s, [t.id]: (s[t.id] || []).map((x) => (x.id === it.id ? { ...x, isChecked: !v } : x)) })); }
+  };
   const busy = useRef(false);
 
   const handleErr = (e: any) => {
@@ -199,6 +217,21 @@ const TodoPage: React.FC<Props> = ({ compact, onClose }) => {
               </button>
             )}
           </div>
+          {t.id in steps && (
+            <div className="mt-2 space-y-1" onClick={(e) => e.stopPropagation()}>
+              {steps[t.id] === null ? <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400" />
+                : !steps[t.id]!.length ? <p className="text-xs text-gray-400">Sem passos.</p>
+                : steps[t.id]!.map((it) => (
+                  <label key={it.id} className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input type="checkbox" checked={it.isChecked} onChange={() => checkStep(t, it)} />
+                    <span className={it.isChecked ? 'line-through text-gray-400' : ''}>{it.displayName}</span>
+                  </label>
+                ))}
+              {steps[t.id] && steps[t.id]!.length > 0 && (
+                <p className="text-[11px] text-gray-400">{steps[t.id]!.filter((x) => x.isChecked).length}/{steps[t.id]!.length} feitos</p>
+              )}
+            </div>
+          )}
         </div>
         {!isDone && (
           <div className="flex items-center gap-0.5 shrink-0">
@@ -206,6 +239,7 @@ const TodoPage: React.FC<Props> = ({ compact, onClose }) => {
               <button onClick={() => postpone(t)} title="Adiar para amanhã"
                 className="opacity-0 group-hover:opacity-100 text-[11px] px-1.5 py-0.5 rounded text-gray-500 hover:bg-gray-200">+1 dia</button>
             )}
+            <button onClick={() => toggleSteps(t)} title="Passos (checklist)" className={`p-1 ${t.id in steps ? 'text-blue-600' : 'opacity-0 group-hover:opacity-100 text-gray-400 hover:text-blue-600'}`}><ListChecks className="w-3.5 h-3.5" /></button>
             <button onClick={() => setEditing(t)} title="Editar" className="opacity-0 group-hover:opacity-100 p-1 text-gray-400 hover:text-blue-600"><Pencil className="w-3.5 h-3.5" /></button>
             <button onClick={() => remove(t)} title="Excluir" className="opacity-0 group-hover:opacity-100 p-1 text-gray-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
             <button onClick={() => toggleStar(t)} title="Importante" className={`p-1 ${t.importance === 'high' ? 'text-amber-500' : 'text-gray-300 hover:text-amber-400'}`}>
@@ -276,6 +310,10 @@ const TodoPage: React.FC<Props> = ({ compact, onClose }) => {
           <button onClick={() => loadTasks()} title="Atualizar" className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
+          {!compact && (
+            <button onClick={() => setClosingOpen(true)} title="Fechamento mensal: lista do mês com uma tarefa por empresa"
+              className="flex items-center gap-1.5 text-sm px-3 py-1.5 border rounded-lg bg-white text-gray-700 hover:border-blue-400 hover:text-blue-700"><CalendarCheck className="w-4 h-4" /> Fechamento</button>
+          )}
           <a href={todoWebUrl(account?.username)} target="_blank" rel="noreferrer" title="Abrir o Microsoft To Do" className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg"><ExternalLink className="w-4 h-4" /></a>
           {!compact && (
             <button onClick={() => { if (confirm('Desconectar sua conta Microsoft deste navegador?')) disconnectTodo(); }} title={`Conectado como ${account?.username}. Clique para desconectar.`}
@@ -338,6 +376,7 @@ const TodoPage: React.FC<Props> = ({ compact, onClose }) => {
         )}
       </div>
 
+      {closingOpen && <ClosingModal onClose={() => setClosingOpen(false)} onDone={async (r) => { const ls = await listTodoLists().catch(() => lists); setLists(ls); setListId(r.list.id); }} />}
       {editing && (
         <TodoTaskModal editing={{ listId, task: editing }} onClose={() => setEditing(null)}
           onSaved={(t) => setTasks((p) => p.map((x) => (x.id === t.id ? t : x)))} />

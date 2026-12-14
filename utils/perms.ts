@@ -22,6 +22,7 @@ export const PAGE_PERMISSION: Record<string, [string, PermAction] | null> = {
   companies: ['companies', 'view'],
   pendencies: ['companies', 'view'],
   documents: ['documents', 'view'],
+  cobrancas: ['documents', 'view'],
   upload: ['documents', 'create'],
   send: ['documents', 'edit'],
   bulksend: ['documents', 'edit'],
@@ -49,7 +50,7 @@ export function canSeePage(agent: Agent | null | undefined, page: string): boole
 
 // ordem do menu — usada p/ escolher a primeira página que o colaborador pode ver
 export const PAGE_ORDER = [
-  'kanban', 'tarefas', 'companies', 'pendencies', 'documents',
+  'kanban', 'tarefas', 'companies', 'pendencies', 'documents', 'cobrancas',
   'upload', 'send', 'bulksend', 'scheduled', 'whatsapp', 'gallery', 'settings', 'users',
 ];
 

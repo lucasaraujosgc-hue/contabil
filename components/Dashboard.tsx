@@ -3,7 +3,7 @@ import {
   Building2, CheckCircle2, CheckCheck, Clock, AlertCircle, Loader2, Bot, Power, User, Trash2,
   Plus, MoreHorizontal, MessageCircle, Settings, X, Search, Phone, Send, Mic,
   Paperclip, Music, FileText, Image as ImageIcon, RefreshCw, History, Download, Calendar,
-  Eye, Users as UsersIcon, ClipboardList
+  Eye, Users as UsersIcon, ClipboardList, Zap
 } from 'lucide-react';
 import { UserSettings, WaKanbanState, WaKanbanColumn, WaKanbanTag, WaKanbanCard, Conversation } from '../types';
 import { api, auth } from '../services/api';
@@ -14,6 +14,9 @@ import { requestCreateTodo } from './notify/NotificationCenter';
 import { subscribeLive } from '../services/liveEvents';
 import { onOpenChat, takePendingChat, setViewingChat } from '../services/appNav';
 import { chatDeepLink, isTodoConfigured } from '../services/msTodo';
+import { useQuickReplyMenu, QuickReplyMenu } from './chat/QuickReplyMenu';
+import QuickRepliesManager from './chat/QuickRepliesManager';
+import { companyForChat } from '../services/quickReplies';
 
 // Formata um telefone brasileiro (só dígitos) como +55 (75) 99999-9999.
 const formatPhoneBR = (raw?: string | null): string => {
@@ -98,6 +101,8 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [isTasksDrawerOpen, setIsTasksDrawerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const msgInputRef = useRef<HTMLTextAreaElement>(null);
+  const [qrManager, setQrManager] = useState<{ shortcut?: string } | null>(null);
 
   const kanbanState: WaKanbanState = userSettings.waKanban || { columns: [], tags: [], cards: [] };
   const departments = kanbanState.departments || [];
@@ -585,6 +590,21 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
       link: { url: chatDeepLink(chatId), label: 'Conversa no sistema' },
     });
   };
+
+  // Respostas prontas: "/" no campo de mensagem
+  const quickMenu = useQuickReplyMenu({
+    text: newMessageText,
+    setText: setNewMessageText,
+    textareaRef: msgInputRef,
+    getContext: async () => {
+      const acid = activeChat ? (activeChat.id._serialized || activeChat.id) : '';
+      return {
+        contactName: chatDetailsMap[acid]?.name || conversations[acid]?.name || activeChat?.name || '',
+        company: acid ? await companyForChat(acid) : null,
+        agentName: (userSettings.waSenderName || me?.name || '').trim(),
+      };
+    },
+  });
 
   // Presença: enquanto a conversa está aberta, bate heartbeat e mostra quem mais está vendo.
   useEffect(() => {
@@ -1656,7 +1676,10 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
                       <div ref={messagesEndRef} />
                   </div>
 
-                  <form onSubmit={handleSendMessage} className="p-3 bg-slate-100 border-t flex items-end gap-2">
+                  <form onSubmit={handleSendMessage} className="p-3 bg-slate-100 border-t flex items-end gap-2 relative">
+                      <div className="absolute left-3 right-3 bottom-full">
+                          <QuickReplyMenu menu={quickMenu} onManage={(shortcut) => { quickMenu.close(); setQrManager({ shortcut }); }} />
+                      </div>
                       {/* Input de arquivo fora do fluxo do form para evitar submit indevido */}
                       <input
                           ref={fileInputRef}
@@ -1692,6 +1715,14 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
                           <div className="flex items-end">
                               <button
                                   type="button"
+                                  onClick={() => quickMenu.open()}
+                                  className="pl-3 py-3 text-gray-400 hover:text-amber-500 cursor-pointer"
+                                  title="Respostas prontas (ou digite / no campo)"
+                              >
+                                  <Zap className="w-5 h-5"/>
+                              </button>
+                              <button
+                                  type="button"
                                   onClick={() => fileInputRef.current?.click()}
                                   className="p-3 text-gray-400 hover:text-gray-600 cursor-pointer"
                                   title="Anexar arquivo"
@@ -1699,9 +1730,11 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
                                   <Paperclip className="w-5 h-5"/>
                               </button>
                               <textarea 
+                                  ref={msgInputRef}
                                   value={newMessageText}
                                   onChange={e => setNewMessageText(e.target.value)}
                                   onKeyDown={e => {
+                                      if (quickMenu.onKeyDown(e)) { e.preventDefault(); return; }
                                       if(e.key === 'Enter' && !e.shiftKey) {
                                           e.preventDefault();
                                           handleSendMessage(e);
@@ -1725,7 +1758,7 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
                                           }
                                       }
                                   }}
-                                  placeholder="Digite uma mensagem..."
+                                  placeholder="Digite uma mensagem… (/ para respostas prontas)"
                                   className="flex-1 max-h-32 min-h-[44px] py-3 outline-none resize-none bg-transparent"
                                   rows={1}
                               />
@@ -1765,6 +1798,8 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
               </div>
           </div>
       )}
+
+      {qrManager && <QuickRepliesManager initialShortcut={qrManager.shortcut} onClose={() => setQrManager(null)} />}
 
       {/* Gaveta: Microsoft To Do */}
       {isTasksDrawerOpen && (

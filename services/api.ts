@@ -55,6 +55,16 @@ const handleResponse = async (res: Response) => {
   return isJson ? data : { success: true };
 };
 
+// Chamada JSON genérica (usada pelos módulos novos: respostas prontas, cobranças, prefs).
+export const apiRequest = async (path: string, init: { method?: string; body?: any } = {}): Promise<any> => {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: init.method || 'GET',
+    headers: getHeaders(),
+    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+  });
+  return handleResponse(res);
+};
+
 export const api = {
   // --- Autenticação ---
   login: async (user: string, pass: string): Promise<{ success: boolean; token?: string; agent?: any; error?: string }> => {

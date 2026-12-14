@@ -14,7 +14,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell, BellRing, X, MessageCircle, UserCheck, Reply, ListTodo, CheckCheck, Volume2, VolumeX,
-  WifiOff, Wifi, QrCode, AlarmClock, Loader2, Send, Trash2, MonitorSmartphone,
+  WifiOff, Wifi, QrCode, AlarmClock, Loader2, Send, Trash2, MonitorSmartphone, FileCheck,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { subscribeLive } from '../../services/liveEvents';
@@ -25,9 +25,10 @@ import {
   dueDateOf, reminderOf, chatLinkOf, todayStr, chatDeepLink, onTodoChanged, TodoLoginRequired,
 } from '../../services/msTodo';
 import TodoTaskModal, { TodoDraft } from '../todo/TodoTaskModal';
+import { maybeRunClosingAuto } from '../../services/todoClosing';
 
 // ── tipos ────────────────────────────────────────────────────────────────────
-export type NotifKind = 'message' | 'assign' | 'whatsapp' | 'todo-digest' | 'todo-reminder' | 'info' | 'error';
+export type NotifKind = 'message' | 'assign' | 'whatsapp' | 'todo-digest' | 'todo-reminder' | 'docs' | 'info' | 'error';
 export interface Notif {
   id: string;
   key?: string;            // mesma key = substitui/agrupa
@@ -102,6 +103,7 @@ const ICON: Record<NotifKind, React.ReactNode> = {
   whatsapp: <WifiOff className="w-4 h-4" />,
   'todo-digest': <ListTodo className="w-4 h-4" />,
   'todo-reminder': <AlarmClock className="w-4 h-4" />,
+  docs: <FileCheck className="w-4 h-4" />,
   info: <Bell className="w-4 h-4" />,
   error: <Bell className="w-4 h-4" />,
 };
@@ -193,6 +195,7 @@ export const NotificationProvider: React.FC<ProviderProps> = ({ agent, children 
     if ((n.kind === 'message' || n.kind === 'assign') && n.data?.chatId) openChat(n.data.chatId, n.data.name);
     else if (n.kind === 'whatsapp') navigateTo('whatsapp');
     else if (n.kind === 'todo-digest') navigateTo('tarefas');
+    else if (n.kind === 'docs') navigateTo('cobrancas');
     else if (n.kind === 'todo-reminder') { if (n.data?.chatId) openChat(n.data.chatId); else navigateTo('tarefas'); }
   };
 
@@ -270,6 +273,17 @@ export const NotificationProvider: React.FC<ProviderProps> = ({ agent, children 
         return;
       }
 
+      // cliente mandou arquivo e a cobrança foi encerrada sozinha
+      if (type === 'doc_request_update' && payload?.via === 'whatsapp' && payload?.status === 'received' && canSeePage(agent, 'cobrancas')) {
+        push({
+          key: `docs:${payload.id}`, kind: 'docs', tone: 'ok',
+          title: `${payload.companyName || 'Cliente'} enviou documentos`,
+          body: `Cobrança de ${payload.competence} encerrada. Confira se veio tudo.`,
+          data: { chatId: payload.chatId, name: payload.companyName },
+        }, { sound: true });
+        return;
+      }
+
       if (type === 'whatsapp_status' && canWa) {
         const st = payload?.status;
         const prev = waStatusRef.current;
@@ -331,6 +345,14 @@ export const NotificationProvider: React.FC<ProviderProps> = ({ agent, children 
           localStorage.setItem(digestKey, today);
           const parts = [dueToday && `${dueToday} para hoje`, late && `${late} atrasada(s)`].filter(Boolean).join(' · ');
           push({ key: 'todo-digest', kind: 'todo-digest', tone: late ? 'warn' : 'info', title: 'Suas tarefas de hoje', body: parts }, { system: false });
+        }
+        // fechamento mensal: cria a lista do mês no dia configurado (se ligado)
+        if (canSeePage(agent, 'companies')) {
+          await maybeRunClosingAuto((r) => push({
+            key: `closing:${r.competence}`, kind: 'todo-digest', tone: r.failed.length ? 'warn' : 'ok',
+            title: `Fechamento ${r.competence} criado no To Do`,
+            body: `${r.created} empresa(s) na lista "${r.list.displayName}"${r.failed.length ? ` · ${r.failed.length} falharam (tento de novo depois)` : ''}`,
+          }, { system: false }));
         }
       } catch (e) {
         if (!(e instanceof TodoLoginRequired)) console.warn('[todo] verificação falhou', e);
@@ -451,6 +473,13 @@ const Actions: React.FC<{ n: Notif; h: Helpers; onReply: () => void }> = ({ n, h
       <button className={`${btn} bg-blue-600 text-white hover:bg-blue-700`} onClick={() => h.runPrimary(n)}>
         {n.title.includes('QR') ? <QrCode className="w-3 h-3" /> : <Wifi className="w-3 h-3" />} Abrir WhatsApp
       </button>
+    </div>
+  );
+
+  if (n.kind === 'docs') return (
+    <div className="flex flex-wrap gap-1.5 mt-2">
+      {chatId && <button className={`${btn} bg-blue-600 text-white hover:bg-blue-700`} onClick={() => { h.markRead(n.id); h.dismissToast(n.id); openChat(chatId, n.data?.name); }}><MessageCircle className="w-3 h-3" /> Ver arquivos</button>}
+      <button className={`${btn} bg-white border text-gray-700 hover:bg-gray-50`} onClick={() => h.runPrimary(n)}>Cobranças</button>
     </div>
   );
 

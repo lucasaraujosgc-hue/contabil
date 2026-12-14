@@ -2,7 +2,10 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { getDb } from '../db/index.js';
 import { requirePermission } from '../middleware/auth.js';
+import { invalidateCompanyCache } from '../services/companyMatch.js';
 const router = express.Router();
+// empresa criada/alterada/apagada: a ligação conversa↔empresa relê na hora
+router.use('/companies', (req, res, next) => { if (req.method !== 'GET') invalidateCompanyCache(); next(); });
 
 router.get('/companies', requirePermission('companies', 'view'), async (req, res) => {
     const db = getDb(req.user);

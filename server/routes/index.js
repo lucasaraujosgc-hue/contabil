@@ -11,6 +11,9 @@ import agentsRouter from './agents.js';
 import kanbanRouter from './kanban.js';
 import inboxRouter from './inbox.js';
 import adminRouter from './admin.js';
+import quickRepliesRouter from './quickReplies.js';
+import docRequestsRouter from './docRequests.js';
+import prefsRouter from './prefs.js';
 
 // Registra as rotas na MESMA ordem do server.js original:
 //   /api/ai/chat  ->  /api/login  ->  /api/pendencies (auth)  ->  gate global  ->  demais
@@ -29,4 +32,7 @@ export function setupRoutes(app) {
     app.use('/api', kanbanRouter);        // PUT /kanban — colunas/tags/setores (admin)
     app.use('/api', inboxRouter);         // /inbox — conversas / atendimento
     app.use('/api', adminRouter);         // /admin/* — só o admin do .env
+    app.use('/api', quickRepliesRouter);  // /quick-replies — respostas prontas do chat
+    app.use('/api', docRequestsRouter);   // /doc-requests — cobrança automática de documentos
+    app.use('/api', prefsRouter);         // /prefs/:key — preferências do colaborador
 }

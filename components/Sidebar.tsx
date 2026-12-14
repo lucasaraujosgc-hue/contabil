@@ -17,7 +17,8 @@ import {
   LogOut,
   FolderOpen,
   FileSearch,
-  ListTodo
+  ListTodo,
+  FileClock
 } from 'lucide-react';
 import { api } from '../services/api';
 import { Agent, canSeePage } from '../utils/perms';
@@ -56,6 +57,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, se
     { id: 'companies', label: 'Empresas', icon: Building2 },
     { id: 'pendencies', label: 'Situação Fiscal', icon: FileSearch },
     { id: 'documents', label: 'Documentos', icon: FileText },
+    { id: 'cobrancas', label: 'Cobranças', icon: FileClock },
     { id: 'upload', label: 'Upload', icon: Upload },
     { id: 'send', label: 'Envio', icon: Send },
     { id: 'bulksend', label: 'Envio em Massa', icon: Mails },
