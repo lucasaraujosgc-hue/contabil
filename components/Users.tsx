@@ -5,7 +5,7 @@ import {
 import { api } from '../services/api';
 
 const TAB_LABELS: Record<string, string> = {
-  companies: 'Empresas', documents: 'Documentos', tasks: 'Tarefas',
+  companies: 'Empresas', documents: 'Documentos',
   kanban: 'Kanban', financeiro: 'Financeiro', settings: 'Configurações',
 };
 const FALLBACK_DEPARTMENTS = ['Fiscal', 'Contábil', 'Pessoal / RH', 'Financeiro', 'Societário', 'Atendimento'];

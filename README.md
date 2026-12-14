@@ -1,7 +1,7 @@
 # Contábil Manager Pro
 
 Sistema de gestão de um escritório de contabilidade: portal único com **kanban de
-atendimento no WhatsApp**, gestão de empresas/tarefas/documentos, envio de guias
+atendimento no WhatsApp**, gestão de empresas/documentos, tarefas no Microsoft To Do, envio de guias
 por e-mail e WhatsApp, assistente de IA e integração com a Receita (SERPRO).
 Multiusuário — um admin + colaboradores com permissões por aba.
 
@@ -16,7 +16,7 @@ Multiusuário — um admin + colaboradores com permissões por aba.
 | WhatsApp | `whatsapp-web.js` (Puppeteer/Chromium) — **1 sessão por conta**, compartilhada por todos os colaboradores |
 | IA       | `@google/genai` (Gemini) — assistente interno + análise de PDF SERPRO      |
 | E-mail   | Nodemailer (SMTP) + ImapFlow (cópia na pasta "Enviados")                    |
-| Externo  | Google Tasks/Calendar; SERPRO Integra Contador (SITFIS)                     |
+| Externo  | Microsoft To Do (Graph, no navegador); Google Calendar; SERPRO (SITFIS)     |
 | Deploy   | Docker (`Dockerfile`) → EasyPanel / Cloud Run                               |
 
 ## Estrutura do backend
@@ -46,7 +46,7 @@ server/
     agents.js                bcrypt, convite (token sha256, uso único, 48h), permissões,
                              isEnvAdmin, seedAdminIfEmpty, agent_settings (assinaturas)
     emailService.js          transporter, IMAP sent, buildEmailHtml, sendInviteEmail
-    googleService.js         Google Tasks / Calendar
+    googleService.js         Google Calendar
     whatsappService.js       Client/MessageMedia, safeSendMessage, getWaClientWrapper,
                              save*ToDb, upsertContactCache, sendDailySummaryToUser
     aiService.js             ai (Gemini), assistantTools, executeTool, processAI
@@ -70,7 +70,7 @@ api/pendencies.js            rotas SERPRO / SITFIS (router separado, montado ant
   aquele colaborador para de valer no próximo request.
 - **"Admin do `.env`"** (`username === USERS[0]`, flag `isEnvAdmin`) é o único que
   edita as configs **globais**: Criar Categorias, Colunas da Matriz, Vinculações,
-  Vencimentos, Tags de Empresas, Resumo Diário, Portal do Cliente, Integra Contador,
+  Vencimentos, Tags de Empresas, Meu WhatsApp, Microsoft To Do, Portal do Cliente, Integra Contador,
   e o layout do Kanban. Cada colaborador só edita o que é **seu**, guardado em
   `agent_settings`: as assinaturas (e-mail + WhatsApp), o **nome que aparece nas
   mensagens** do WhatsApp e o botão que **liga/desliga** esse nome.

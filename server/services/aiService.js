@@ -1,7 +1,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { log } from '../logger.js';
 import { getDb } from '../db/index.js';
-import { createGoogleTask, createGoogleCalendarEvent } from './googleService.js';
+import { createGoogleCalendarEvent } from './googleService.js';
 import { emailTransporter, buildEmailHtml, saveToImapSentFolder, resolveFromAddress } from './emailService.js';
 import { getWaClientWrapper, safeSendMessage, upsertContactCache } from './whatsappService.js';
 
@@ -16,43 +16,6 @@ if (process.env.GEMINI_API_KEY) {
 
 // --- AI LOGIC: Tools & Handler ---
 const assistantTools = [
-    {
-        name: "consult_tasks",
-        description: "Lista as tarefas cadastradas.",
-        parameters: {
-            type: Type.OBJECT,
-            properties: {
-                status: { type: Type.STRING, enum: ["pendente", "em_andamento", "concluida", "todas"], description: "Filtro. Use 'todas' se o usuario pedir 'todas'." }
-            }
-        }
-    },
-    {
-        name: "update_task_status",
-        description: "Marca uma tarefa como concluída ou muda status.",
-        parameters: {
-            type: Type.OBJECT,
-            properties: {
-                task_id_or_title: { type: Type.STRING, description: "ID numérico ou Título aproximado da tarefa." },
-                new_status: { type: Type.STRING, enum: ["pendente", "em_andamento", "concluida"], description: "Novo status." }
-            },
-            required: ["task_id_or_title", "new_status"]
-        }
-    },
-    {
-        name: "add_task",
-        description: "Cria uma nova tarefa. O título e a descrição devem ser BEM ESTRUTURADOS e descritivos baseados no pedido do usuário. Elas serão sincronizadas com o Google Tasks do usuário. Use este para pedidos de 'tarefa'.",
-        parameters: {
-            type: Type.OBJECT,
-            properties: {
-                title: { type: Type.STRING, description: "Título breve e muito claro da tarefa ou lembrete. Enriquecido pelo contexto." },
-                description: { type: Type.STRING, description: "Detalhes ricos e explicações do que deve ser feito. Não deixe vazio se houver contexto útil." },
-                dueDates: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Para tarefas repetidas, gere MÚLTIPLAS datas de vencimento YYYY-MM-DD (ex: os próximos 6 a 12 meses das datas correspondentes). Para tarefa única, apenas uma data. IMPORTANTE: Use apenas este campo para data." },
-                recurrenceText: { type: Type.STRING, description: "Descrição em texto humano da repetição desejada (Ex: 'Toda segunda', 'Todos os dias'). Deixe vazio se for evento único." },
-                subtasks: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Lista de subtarefas em formato de texto para quebrar a tarefa maior em partes." }
-            },
-            required: ["title", "description", "dueDates"]
-        }
-    },
     {
         name: "create_calendar_event",
         description: "Cria um lembrete ou evento na agenda. O evento será sincronizado com o Google Calendar do usuário. Use para 'lembretes' e 'eventos na agenda'. Se o usuário informar múltiplos horários distintos (ex: 8-12 e 13-17), você DEVE chamar esta tool múltiplas vezes, uma para cada bloco de horário.",
@@ -208,60 +171,6 @@ const assistantTools = [
 export const executeTool = async (name, args, db, username) => {
     log(`[AI Tool] Executando ${name} com args: ${JSON.stringify(args)}`);
     
-    // 1. Consultar Tarefas
-    if (name === "consult_tasks") {
-        let sql = "SELECT id, title, priority, status, dueDate FROM tasks";
-        const params = [];
-        
-        if (args.status && args.status !== 'todas') {
-            sql += " WHERE status = ?";
-            params.push(args.status);
-        } else {
-            sql += " ORDER BY CASE WHEN status = 'pendente' THEN 1 WHEN status = 'em_andamento' THEN 2 ELSE 3 END, id DESC";
-        }
-        
-        try {
-            const rows = await db.prepare(sql).all(...params);
-            if (!rows || rows.length === 0) return "Nenhuma tarefa encontrada.";
-            return JSON.stringify(rows);
-        } catch (err) {
-            return "Erro ao listar: " + err.message;
-        }
-    }
-
-    // 2. Atualizar Status
-    if (name === "update_task_status") {
-        try {
-            const isId = /^\d+$/.test(args.task_id_or_title);
-            const sqlCheck = isId ? "SELECT id FROM tasks WHERE id = ?" : "SELECT id FROM tasks WHERE title LIKE ?";
-            const paramCheck = isId ? args.task_id_or_title : `%${args.task_id_or_title}%`;
-
-            const rows = await db.prepare(sqlCheck).all(paramCheck);
-            if (!rows || rows.length === 0) return `Tarefa "${args.task_id_or_title}" não encontrada.`;
-            
-            const ids = rows.map(r => r.id);
-            const placeholders = ids.map(() => '?').join(',');
-            const result = await db.prepare(`UPDATE tasks SET status = ? WHERE id IN (${placeholders})`).run(args.new_status, ...ids);
-            return `Atualizado ${result.changes} tarefa(s) para '${args.new_status}'.`;
-        } catch (err) {
-            return "Erro ao atualizar: " + err.message;
-        }
-    }
-
-    // 3. Adicionar Tarefa
-    if (name === "add_task") {
-        const today = new Date().toISOString().split('T')[0];
-        try {
-            const datesToCreate = (args.dueDates && args.dueDates.length > 0) ? args.dueDates : [today];
-            for (const dt of datesToCreate) {
-                await createGoogleTask(args.title, args.description || '', dt, args.subtasks || [], args.recurrenceText || null);
-            }
-            return `Tarefa(s) criado(s) com sucesso no Google Tasks. (Total: ${datesToCreate.length} tarefas/datas criadas)`;
-        } catch (err) {
-            return "Erro ao criar tarefa no Google Tasks: " + err.message;
-        }
-    }
-
     // 4. Lembrete Pessoal (Google Calendar)
     if (name === "create_calendar_event") {
         try {
@@ -776,7 +685,7 @@ export const processAI = async (username, userMessage, mediaPart = null) => {
 
     const greetingRegex = /^(oi|ola|olá|bom dia|boa tarde|boa noite|opa|eai|tudo bem|ajuda)\??$/i;
     if (!mediaPart && greetingRegex.test(userMessage.trim())) {
-        return "Olá! Sou seu assistente. Posso consultar empresas, anotar tarefas, enviar mensagens e lembrar você de coisas. Como ajudo?";
+        return "Olá! Sou seu assistente. Posso consultar empresas, enviar mensagens, resumir conversas e lembrar você de coisas. Como ajudo?";
     }
 
     const historyRows = await db.prepare("SELECT role, content FROM chat_history ORDER BY id DESC LIMIT 6").all();
@@ -802,7 +711,7 @@ REGRA MAIS IMPORTANTE — NUNCA ADIVINHE:
 - Se os dados já foram retornados pela tool, responda em linguagem natural útil.
 
 REGRAS DE OURO:
-1. **Tarefas:** Se pedir "todas" as tarefas, use 'consult_tasks' com status='todas'. Para concluir/mudar status, use 'update_task_status'.
+1. **Tarefas:** As tarefas do usuário ficam no Microsoft To Do dele, que você NÃO acessa. Se pedirem para criar, listar ou concluir tarefas, explique que é pela tela **Tarefas** do sistema ou pelo botão **Tarefa** dentro da conversa do Kanban.
 2. **Envio para Empresa Cadastrada:** Se o usuário pedir para enviar mensagem para uma empresa cadastrada no sistema, use SEMPRE 'send_message_to_company'. NUNCA apenas sugira o texto.
 3. **Envio para Contato da Conversa (pessoa/número não empresa):** Se o usuário citar um nome de pessoa ou número que pode ser da lista de conversas do WhatsApp, use 'send_message_to_contact' passando o nome ou número em 'contact_query'. A ferramenta resolve o contato internamente — NÃO é necessário chamar 'search_whatsapp_contact' antes. Use 'search_whatsapp_contact' apenas se quiser ver quais contatos existem antes de decidir para quem enviar.
 4. **Envio por Número Direto:** Se o usuário fornecer um número explícito, use 'send_message_to_phone' diretamente.

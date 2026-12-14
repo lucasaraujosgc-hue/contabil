@@ -9,6 +9,11 @@ import { UserSettings, WaKanbanState, WaKanbanColumn, WaKanbanTag, WaKanbanCard,
 import { api, auth } from '../services/api';
 import { waitingMinutes, waitingLabel, urgency, URGENCY_CLS, applyUpdate, shortStamp } from './dashboard/conversations';
 import ReactMarkdown from 'react-markdown';
+import TodoPage from './todo/TodoPage';
+import { requestCreateTodo } from './notify/NotificationCenter';
+import { subscribeLive } from '../services/liveEvents';
+import { onOpenChat, takePendingChat, setViewingChat } from '../services/appNav';
+import { chatDeepLink, isTodoConfigured } from '../services/msTodo';
 
 // Formata um telefone brasileiro (só dígitos) como +55 (75) 99999-9999.
 const formatPhoneBR = (raw?: string | null): string => {
@@ -92,24 +97,6 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isTasksDrawerOpen, setIsTasksDrawerOpen] = useState(false);
-  const [dashTasks, setDashTasks] = useState<any[]>([]);
-  const [dashTasksLoading, setDashTasksLoading] = useState(false);
-  
-  const [taskFilterDate, setTaskFilterDate] = useState('');
-  const [taskFilterPriority, setTaskFilterPriority] = useState('');
-  const [taskFilterTime, setTaskFilterTime] = useState('');
-  const [taskFilterName, setTaskFilterName] = useState('');
-  const [showFilters, setShowFilters] = useState(false);
-  const [taskSort, setTaskSort] = useState('createdAt_desc');
-  const [showCompletedTasks, setShowCompletedTasks] = useState(false);
-
-  const [showAddTask, setShowAddTask] = useState(false);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [newTaskNotes, setNewTaskNotes] = useState('');
-  const [newTaskDue, setNewTaskDue] = useState('');
-  const [newTaskTime, setNewTaskTime] = useState('');
-  const [addingSubtaskTo, setAddingSubtaskTo] = useState<number | null>(null);
-  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const kanbanState: WaKanbanState = userSettings.waKanban || { columns: [], tags: [], cards: [] };
@@ -207,92 +194,6 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
     }
   };
 
-  const loadDashTasks = async () => {
-    setDashTasksLoading(true);
-    try {
-        const t = await api.getTasks();
-        setDashTasks(t);
-    } catch (e) {
-        console.error(e);
-    } finally {
-        setDashTasksLoading(false);
-    }
-  };
-
-  const handleSyncTasks = async () => {
-    setDashTasksLoading(true);
-    try {
-        const t = await api.syncTasks();
-        setDashTasks(t);
-    } catch (e) {
-        console.error(e);
-    } finally {
-        setDashTasksLoading(false);
-    }
-  };
-
-  const handleCreateSubtask = async (parentId: number, e?: React.FormEvent) => {
-      if (e) e.preventDefault();
-      if (!newSubtaskTitle) return;
-      setDashTasksLoading(true);
-      try {
-          const newTask = {
-              title: newSubtaskTitle,
-              description: '',
-              status: 'pendente' as const,
-              priority: 'media' as const,
-              color: 'bg-slate-100',
-              parentId: parentId
-          };
-          const res = await api.saveTask(newTask);
-          if (res.success) {
-              setNewSubtaskTitle('');
-              setAddingSubtaskTo(null);
-              await fetchDashTasks();
-          }
-      } catch (err) {
-          console.error(err);
-      } finally {
-          setDashTasksLoading(false);
-      }
-  };
-
-  const handleCreateTask = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!newTaskTitle) return;
-      setDashTasksLoading(true);
-      try {
-          const newTask = {
-              title: newTaskTitle,
-              description: newTaskNotes,
-              dueDate: newTaskDue,
-              estimatedTime: newTaskTime,
-              status: 'pendente' as const,
-              priority: 'media' as const,
-              color: 'bg-slate-100'
-          };
-          const res = await api.saveTask(newTask);
-          if (res.success) {
-              setNewTaskTitle('');
-              setNewTaskNotes('');
-              setNewTaskDue('');
-              setNewTaskTime('');
-              setShowAddTask(false);
-              loadDashTasks(); 
-          }
-      } catch (err) {
-          console.error(err);
-      } finally {
-          setDashTasksLoading(false);
-      }
-  };
-
-  useEffect(() => {
-      if (isTasksDrawerOpen) {
-          loadDashTasks();
-      }
-  }, [isTasksDrawerOpen]);
-
   const activeChatRef = useRef(activeChat);
   useEffect(() => {
       activeChatRef.current = activeChat;
@@ -302,12 +203,15 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
   useEffect(() => {
     loadWaChats();
 
-    const token = auth.getToken();
-    const es = new EventSource(`/api/whatsapp/events?token=${token}`);
-
-    es.onmessage = (event) => {
+    // conexão ao vivo compartilhada com a central de notificações
+    const off = subscribeLive((data) => {
       try {
-        const data = JSON.parse(event.data);
+        if (data.type === '__reconnected') {
+          // ficou um tempo sem conexão: recarrega o que pode ter perdido
+          loadWaChats();
+          loadInbox();
+          return;
+        }
 
         if (data.type === 'conversation_update') {
           const p = data.payload;
@@ -386,14 +290,16 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
       } catch (e) {
         console.error('[SSE] Erro ao processar evento:', e);
       }
-    };
+    });
 
-    es.onerror = () => {
-      console.warn('[SSE] Conexão perdida, tentando reconectar...');
-    };
-
-    return () => { es.close(); };
+    return off;
   }, []);
+
+  // conversa aberta = a central não notifica mensagens dela
+  useEffect(() => {
+    setViewingChat(activeChat ? (activeChat.id._serialized || activeChat.id) : null);
+  }, [activeChat]);
+  useEffect(() => () => setViewingChat(null), []);
 
   const firstColId = kanbanState.columns[0]?.id;
   const UNASSIGNED = '__unassigned__';
@@ -653,6 +559,31 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
     } finally {
       setChatLoading(false);
     }
+  };
+
+  const openChatById = (chatId: string, name?: string) => {
+    const c = conversations[chatId];
+    const d = chatDetailsMap[chatId];
+    openChat({ id: chatId, name: d?.name || c?.name || name || chatId.split('@')[0] });
+  };
+  const openChatByIdRef = useRef(openChatById);
+  openChatByIdRef.current = openChatById;
+  useEffect(() => {
+    const pending = takePendingChat();
+    if (pending) openChatByIdRef.current(pending.chatId, pending.name);
+    return onOpenChat((chatId, name) => openChatByIdRef.current(chatId, name));
+  }, []);
+
+  // cria uma tarefa no Microsoft To Do a partir da conversa aberta
+  const createTodoFromChat = (chatId: string) => {
+    const c = conversations[chatId];
+    const name = chatDetailsMap[chatId]?.name || c?.name || chatId.split('@')[0];
+    const lastIn = [...chatMessages].reverse().find((m: any) => !m.fromMe && m.body);
+    requestCreateTodo({
+      title: `Retornar ${name}`,
+      notes: lastIn?.body ? `Última mensagem do cliente: "${String(lastIn.body).slice(0, 500)}"` : '',
+      link: { url: chatDeepLink(chatId), label: 'Conversa no sistema' },
+    });
   };
 
   // Presença: enquanto a conversa está aberta, bate heartbeat e mostra quem mais está vendo.
@@ -931,37 +862,6 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
   if (loading && waChats.length === 0) {
       return <div className="flex justify-center p-10"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div>;
   }
-
-  const filteredDashTasks = dashTasks.filter(t => {
-      if (t.parentId) return false;
-      let match = true;
-      if (!showCompletedTasks && t.status === 'concluida') match = false;
-      if (taskFilterName && !t.title.toLowerCase().includes(taskFilterName.toLowerCase())) match = false;
-      if (taskFilterDate && t.dueDate !== taskFilterDate) match = false;
-      if (taskFilterPriority && t.priority !== taskFilterPriority) match = false;
-      if (taskFilterTime && (!t.estimatedTime || !t.estimatedTime.toLowerCase().includes(taskFilterTime.toLowerCase()))) match = false;
-      return match;
-  }).sort((a, b) => {
-      if (taskSort === 'createdAt_desc') {
-          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-      }
-      if (taskSort === 'createdAt_asc') {
-          return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-      }
-      if (taskSort === 'title_asc') {
-          return a.title.localeCompare(b.title);
-      }
-      if (taskSort === 'priority_desc') {
-          const pval = { alta: 3, media: 2, baixa: 1 };
-          return (pval[b.priority as keyof typeof pval] || 0) - (pval[a.priority as keyof typeof pval] || 0);
-      }
-      if (taskSort === 'estimatedTime_asc') {
-          const timeA = parseInt(a.estimatedTime || '0', 10) || 0;
-          const timeB = parseInt(b.estimatedTime || '0', 10) || 0;
-          return timeA - timeB;
-      }
-      return 0;
-  });
 
   return (
     <div className="flex flex-col" style={{ height: 'calc(100vh - 130px)', overflow: 'hidden' }}>
@@ -1498,6 +1398,12 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
                                    {ac?.status === 'resolved'
                                      ? <button onClick={() => doStatus(acid, 'reopen')} className="text-xs px-2.5 py-1.5 rounded-md bg-blue-50 text-blue-700 font-semibold border border-blue-200">Reabrir</button>
                                      : <button onClick={() => doStatus(acid, 'resolve')} className="text-xs px-2.5 py-1.5 rounded-md bg-green-50 text-green-700 font-semibold border border-green-200">Resolver</button>}
+                                   {isTodoConfigured() && (
+                                   <button onClick={() => createTodoFromChat(acid)} title="Criar tarefa no Microsoft To Do com link para esta conversa"
+                                     className="text-xs px-2 py-1.5 rounded-md bg-white border text-gray-600 hover:text-blue-700 hover:border-blue-300 flex items-center gap-1">
+                                     <CheckCircle2 className="w-3.5 h-3.5" /> Tarefa
+                                   </button>
+                                   )}
                                    <button onClick={() => setInfoChatId(acid)} title="Observações e histórico de atendimento"
                                      className="text-xs px-2 py-1.5 rounded-md bg-white border text-gray-600 hover:text-gray-800 flex items-center gap-1">
                                      <ClipboardList className="w-3.5 h-3.5" /> Ficha
@@ -1860,276 +1766,12 @@ const Dashboard: React.FC<Props> = ({ userSettings, onSaveSettings }) => {
           </div>
       )}
 
-      {/* Drawer Lateral de Tarefas */}
+      {/* Gaveta: Microsoft To Do */}
       {isTasksDrawerOpen && (
           <div className="fixed inset-0 z-50 flex justify-end">
               <div className="absolute inset-0 bg-black/40" onClick={() => setIsTasksDrawerOpen(false)}></div>
-              <div className="relative w-full max-w-md bg-white h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-200">
-                  <div className="p-4 border-b flex justify-between items-center bg-gray-50">
-                      <div className="flex items-center gap-2 text-gray-800">
-                          <CheckCircle2 className="w-5 h-5 text-purple-600" />
-                          <h2 className="font-bold">Minhas Tarefas</h2>
-                      </div>
-                      <div className="flex gap-2">
-                          <button onClick={handleSyncTasks} className="p-1.5 text-gray-500 hover:text-purple-600 hover:bg-purple-50 rounded-md transition" title="Sincronizar com Google">
-                              <RefreshCw className={`w-4 h-4 ${dashTasksLoading ? 'animate-spin' : ''}`} />
-                          </button>
-                          <button onClick={() => setIsTasksDrawerOpen(false)} className="p-1.5 text-gray-500 hover:bg-gray-200 rounded-md">
-                              <X className="w-5 h-5" />
-                          </button>
-                      </div>
-                  </div>
-
-                  {/* Filtros e Ações */}
-                  <div className="px-4 py-3 bg-white border-b border-gray-100 flex flex-col gap-3 shrink-0 shadow-sm z-10 relative">
-                      <div className="flex justify-between items-center flex-wrap gap-2">
-                          <div className="flex gap-2 items-center">
-                              <button 
-                                  onClick={() => setShowFilters(!showFilters)}
-                                  className={`flex items-center gap-1 text-xs font-medium px-2 py-1.5 rounded-md transition-colors ${showFilters ? 'bg-blue-50 text-blue-600 hover:bg-blue-100' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
-                              >
-                                  <Search className="w-3.5 h-3.5" /> {showFilters ? 'Ocultar Filtros' : 'Filtros e Ordenação'}
-                              </button>
-                          </div>
-                          <button 
-                              onClick={() => setShowAddTask(!showAddTask)}
-                              className={`flex items-center gap-1 text-xs font-medium px-2 py-1.5 rounded-md transition-colors ${showAddTask ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-purple-600 text-white hover:bg-purple-700'}`}
-                          >
-                              {showAddTask ? <><X className="w-3.5 h-3.5" /> Cancelar</> : <><Plus className="w-3.5 h-3.5" /> Nova Tarefa</>}
-                          </button>
-                      </div>
-
-                      {showFilters && (
-                          <div className="grid grid-cols-2 gap-2 mt-2 p-3 bg-gray-50 rounded-lg border border-gray-100">
-                              <div className="col-span-2 flex items-center gap-2 mb-1">
-                                  <input 
-                                      type="checkbox" 
-                                      id="showCompleted" 
-                                      checked={showCompletedTasks} 
-                                      onChange={(e) => setShowCompletedTasks(e.target.checked)}
-                                      className="rounded border-gray-300 text-purple-600 focus:ring-purple-500"
-                                  />
-                                  <label htmlFor="showCompleted" className="text-xs font-medium text-gray-700 cursor-pointer">
-                                      Exibir tarefas concluídas
-                                  </label>
-                              </div>
-                              <input type="text" placeholder="Buscar por título..." value={taskFilterName} onChange={e => setTaskFilterName(e.target.value)} className="col-span-2 text-xs p-1.5 border border-gray-200 rounded-md outline-none focus:border-purple-300" />
-                              <input type="date" value={taskFilterDate} onChange={e => setTaskFilterDate(e.target.value)} className="text-xs p-1.5 border border-gray-200 rounded-md outline-none focus:border-purple-300" />
-                              <select value={taskFilterPriority} onChange={e => setTaskFilterPriority(e.target.value)} className="text-xs p-1.5 border border-gray-200 rounded-md outline-none focus:border-purple-300">
-                                  <option value="">Todas as prioridades</option>
-                                  <option value="baixa">Baixa</option>
-                                  <option value="media">Média</option>
-                                  <option value="alta">Alta</option>
-                              </select>
-                              <div className="col-span-2 relative">
-                                  <input type="number" placeholder="Tempo ex: 30" value={taskFilterTime} onChange={e => setTaskFilterTime(e.target.value)} className="w-full text-xs p-1.5 border border-gray-200 rounded-md outline-none focus:border-purple-300 pr-8" />
-                                  <span className="absolute right-2 top-1.5 text-xs text-gray-400">min</span>
-                              </div>
-                              <select value={taskSort} onChange={e => setTaskSort(e.target.value)} className="col-span-2 mt-1 text-xs p-1.5 border border-gray-200 rounded-md outline-none focus:border-purple-300 bg-white">
-                                  <option value="createdAt_desc">Data de criação (Mais recentes)</option>
-                                  <option value="createdAt_asc">Data de criação (Mais antigas)</option>
-                                  <option value="title_asc">Nome (A-Z)</option>
-                                  <option value="priority_desc">Prioridade (Alta-Baixa)</option>
-                                  <option value="estimatedTime_asc">Tempo para conclusão (Menor-Maior)</option>
-                              </select>
-                          </div>
-                      )}
-                  </div>
-
-                  {/* Form de Nova Tarefa */}
-                  {showAddTask && (
-                      <form onSubmit={handleCreateTask} className="p-4 bg-purple-50/50 border-b border-purple-100 shrink-0">
-                          <div className="space-y-3">
-                              <div>
-                                  <label className="text-xs font-medium text-gray-700 mb-1 block">Título da Tarefa</label>
-                                  <input type="text" required value={newTaskTitle} onChange={e => setNewTaskTitle(e.target.value)} className="w-full text-sm p-2 border border-gray-200 rounded-lg outline-none focus:border-purple-400" placeholder="O que precisa ser feito?" />
-                              </div>
-                              <div>
-                                  <label className="text-xs font-medium text-gray-700 mb-1 block">Detalhes (Opcional)</label>
-                                  <textarea value={newTaskNotes} onChange={e => setNewTaskNotes(e.target.value)} rows={2} className="w-full text-sm p-2 border border-gray-200 rounded-lg outline-none focus:border-purple-400 resize-none" placeholder="Adicione detalhes..."></textarea>
-                              </div>
-                              <div className="grid grid-cols-2 gap-3">
-                                  <div>
-                                      <label className="text-xs font-medium text-gray-700 mb-1 block">Data de Conclusão</label>
-                                      <input type="date" value={newTaskDue} onChange={e => setNewTaskDue(e.target.value)} className="w-full text-sm p-2 border border-gray-200 rounded-lg outline-none focus:border-purple-400" />
-                                  </div>
-                                  <div>
-                                      <label className="text-xs font-medium text-gray-700 mb-1 block">Tempo Estimado (min)</label>
-                                      <div className="relative">
-                                          <input type="number" value={newTaskTime} onChange={e => setNewTaskTime(e.target.value)} placeholder="Ex: 30" className="w-full text-sm p-2 border border-gray-200 rounded-lg outline-none focus:border-purple-400 pr-8" />
-                                          <span className="absolute right-3 top-2.5 text-xs text-gray-400 font-medium">min</span>
-                                      </div>
-                                  </div>
-                              </div>
-                              <div className="pt-2">
-                                  <button type="submit" disabled={dashTasksLoading || !newTaskTitle} className="w-full bg-purple-600 text-white font-medium p-2 rounded-lg hover:bg-purple-700 transition disabled:opacity-50 flex items-center justify-center">
-                                      {dashTasksLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Adicionar Tarefa'}
-                                  </button>
-                              </div>
-                          </div>
-                      </form>
-                  )}
-
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50/50">
-                      {dashTasksLoading && dashTasks.length === 0 ? (
-                          <div className="flex items-center justify-center p-8 text-gray-400">
-                              <Loader2 className="w-6 h-6 animate-spin" />
-                          </div>
-                      ) : dashTasks.length === 0 ? (
-                          <div className="text-center p-8 text-gray-400 text-sm">
-                              Nenhuma tarefa encontrada.<br/>Clique em sincronizar para buscar do Google Tasks.
-                          </div>
-                      ) : filteredDashTasks.length === 0 ? (
-                          <div className="text-center p-8 text-gray-400 text-sm">
-                              Nenhuma tarefa corresponde aos filtros.
-                          </div>
-                      ) : (
-                          filteredDashTasks.map(t => (
-                              <div key={t.id} className={`p-3 bg-white border ${t.status === 'concluida' ? 'border-gray-200 opacity-60' : 'border-gray-300'} rounded-xl shadow-sm flex flex-col gap-2`}>
-                                  <div className="flex items-start justify-between gap-2">
-                                      <h3 className={`font-medium text-sm ${t.status === 'concluida' ? 'line-through text-gray-500' : 'text-gray-800'}`}>
-                                          {t.title}
-                                      </h3>
-                                      <div className="flex items-center gap-1 shrink-0">
-                                          <button 
-                                              onClick={async () => {
-                                                  const newStatus = t.status === 'concluida' ? 'pendente' : 'concluida';
-                                                  const updated = {...t, status: newStatus};
-                                                  setDashTasks(prev => prev.map(pt => pt.id === t.id ? updated : pt));
-                                                  await api.saveTask(updated);
-                                              }}
-                                              className={`p-1 rounded-md transition ${t.status === 'concluida' ? 'text-green-500 hover:bg-green-50' : 'text-gray-400 hover:text-green-500 hover:bg-green-50'}`}
-                                              title={t.status === 'concluida' ? 'Marcar como pendente' : 'Marcar como concluída'}
-                                          >
-                                              <CheckCircle2 className="w-4 h-4" />
-                                          </button>
-                                          <button 
-                                              onClick={async () => {
-                                                  if(confirm('Tem certeza que deseja excluir esta tarefa?')) {
-                                                      setDashTasks(prev => prev.filter(pt => pt.id !== t.id));
-                                                      await api.deleteTask(t.id);
-                                                  }
-                                              }}
-                                              className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition"
-                                              title="Excluir tarefa"
-                                          >
-                                              <Trash2 className="w-4 h-4" />
-                                          </button>
-                                      </div>
-                                  </div>
-                                  {t.description && (
-                                      <p className="text-xs text-gray-500 line-clamp-2">{t.description}</p>
-                                  )}
-                                  <div className="flex flex-wrap items-center gap-2 mt-1">
-                                      {t.dueDate && (
-                                          <span className="text-[10px] font-medium bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full flex items-center gap-1">
-                                              <Calendar className="w-3 h-3" /> {t.dueDate}
-                                          </span>
-                                      )}
-                                      <select 
-                                          value={t.priority || 'baixa'} 
-                                          onChange={async (e) => {
-                                              const newP = e.target.value;
-                                              const updated = {...t, priority: newP};
-                                              setDashTasks(prev => prev.map(pt => pt.id === t.id ? updated : pt));
-                                              await api.saveTask(updated);
-                                          }}
-                                          className={`text-[10px] font-medium px-2 py-0.5 rounded-full outline-none cursor-pointer border ${t.priority==='alta'?'bg-red-50 text-red-700 border-red-200':t.priority==='media'?'bg-yellow-50 text-yellow-700 border-yellow-200':'bg-blue-50 text-blue-700 border-blue-200'}`}
-                                      >
-                                          <option value="baixa">🔵 Baixa</option>
-                                          <option value="media">🟡 Média</option>
-                                          <option value="alta">🔴 Alta</option>
-                                      </select>
-                                      
-                                      <div className="flex items-center gap-1 border rounded-full px-2 py-0.5 bg-gray-50 ml-auto">
-                                          <Clock className="w-3 h-3 text-gray-400" />
-                                          <div className="relative flex items-center">
-                                              <input 
-                                                  type="number" 
-                                                  placeholder="Ex: 30" 
-                                                  defaultValue={t.estimatedTime || ''}
-                                                  onBlur={async (e) => {
-                                                      const newT = e.target.value;
-                                                      if (newT !== t.estimatedTime) {
-                                                          const updated = {...t, estimatedTime: newT};
-                                                          setDashTasks(prev => prev.map(pt => pt.id === t.id ? updated : pt));
-                                                          await api.saveTask(updated);
-                                                      }
-                                                  }}
-                                                  className="bg-transparent outline-none text-[10px] w-8 text-gray-600 placeholder-gray-400 text-center"
-                                              />
-                                              <span className="text-[10px] text-gray-400 font-medium">min</span>
-                                          </div>
-                                      </div>
-                                  </div>
-                                  
-                                  {/* Subtasks */}
-                                  <div className="pl-4 border-l-2 border-gray-100 mt-2 space-y-2">
-                                      {dashTasks.filter(st => st.parentId === t.id).map(st => (
-                                          <div key={st.id} className={`flex flex-col gap-1 ${st.status === 'concluida' ? 'opacity-60' : ''}`}>
-                                              <div className="flex items-start justify-between gap-2">
-                                                  <div className="flex items-center gap-2">
-                                                      <button 
-                                                          onClick={async () => {
-                                                              const newStatus = st.status === 'concluida' ? 'pendente' : 'concluida';
-                                                              const updated = {...st, status: newStatus};
-                                                              setDashTasks(prev => prev.map(pt => pt.id === st.id ? updated : pt));
-                                                              await api.saveTask(updated);
-                                                          }}
-                                                          className={`shrink-0 ${st.status === 'concluida' ? 'text-green-500' : 'text-gray-400 hover:text-green-500'}`}
-                                                      >
-                                                          <CheckCircle2 className="w-3.5 h-3.5" />
-                                                      </button>
-                                                      <span className={`text-xs ${st.status === 'concluida' ? 'line-through text-gray-500' : 'text-gray-700'}`}>
-                                                          {st.title}
-                                                      </span>
-                                                  </div>
-                                                  <button 
-                                                      onClick={async () => {
-                                                          if(confirm('Tem certeza que deseja excluir esta subtarefa?')) {
-                                                              setDashTasks(prev => prev.filter(pt => pt.id !== st.id));
-                                                              await api.deleteTask(st.id);
-                                                          }
-                                                      }}
-                                                      className="p-1 text-gray-300 hover:text-red-500 rounded-md transition"
-                                                      title="Excluir subtarefa"
-                                                  >
-                                                      <X className="w-3 h-3" />
-                                                  </button>
-                                              </div>
-                                          </div>
-                                      ))}
-                                      
-                                      {addingSubtaskTo === t.id ? (
-                                          <form onSubmit={(e) => handleCreateSubtask(t.id, e)} className="flex items-center gap-2 mt-2">
-                                              <input 
-                                                  type="text" 
-                                                  autoFocus
-                                                  value={newSubtaskTitle}
-                                                  onChange={e => setNewSubtaskTitle(e.target.value)}
-                                                  placeholder="Nova subtarefa..."
-                                                  className="text-xs p-1 border border-gray-200 rounded outline-none focus:border-purple-300 flex-1"
-                                              />
-                                              <button type="submit" disabled={!newSubtaskTitle || dashTasksLoading} className="text-xs text-purple-600 font-medium hover:text-purple-700 disabled:opacity-50">
-                                                  Adicionar
-                                              </button>
-                                              <button type="button" onClick={() => { setAddingSubtaskTo(null); setNewSubtaskTitle(''); }} className="text-xs text-gray-400 hover:text-gray-600">
-                                                  Cancelar
-                                              </button>
-                                          </form>
-                                      ) : (
-                                          <button 
-                                              onClick={() => { setAddingSubtaskTo(t.id); setNewSubtaskTitle(''); }}
-                                              className="text-[10px] text-gray-400 hover:text-purple-600 font-medium flex items-center gap-1 mt-1"
-                                          >
-                                              <Plus className="w-3 h-3" /> Adicionar subtarefa
-                                          </button>
-                                      )}
-                                  </div>
-                              </div>
-                          ))
-                      )}
-                  </div>
+              <div className="relative w-full max-w-md bg-slate-50 h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-200">
+                  <TodoPage compact onClose={() => setIsTasksDrawerOpen(false)} />
               </div>
           </div>
       )}

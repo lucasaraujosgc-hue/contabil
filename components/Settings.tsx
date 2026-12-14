@@ -3,11 +3,12 @@ import {
   Save, User, Mail, MessageCircle, FileText, Check,
   LayoutTemplate, Link as LinkIcon, Plus, Trash, Clock,
   CalendarDays, Star, Tag, Smartphone, Send, Loader2,
-  Building2, ShieldCheck, AlertCircle, Eye, EyeOff, Globe
+  Building2, ShieldCheck, AlertCircle, Eye, EyeOff, Globe, ListTodo, Copy
 } from 'lucide-react';
 import { UserSettings, CategoryRule } from '../types';
 import { DOCUMENT_CATEGORIES } from '../constants';
 import { api, auth } from '../services/api';
+import { MS_REDIRECT_PATH, configureTodo, connectTodo, getTodoAccount, MsTenant, friendlyMsError } from '../services/msTodo';
 
 interface SettingsProps {
   settings: UserSettings;
@@ -21,6 +22,7 @@ type TabId =
   | 'bindings'
   | 'due_dates'
   | 'daily'
+  | 'mstodo'
   | 'company_categories'
   | 'webhook'
   | 'serpro';
@@ -54,7 +56,6 @@ const Settings: React.FC<SettingsProps> = ({ settings, onSave }) => {
   const [newCustomCategory, setNewCustomCategory] = useState('');
   const [newCompanyCategoryName, setNewCompanyCategoryName] = useState('');
   const [newCompanyCategoryColor, setNewCompanyCategoryColor] = useState('#3b82f6');
-  const [loadingTest, setLoadingTest] = useState(false);
 
   // ── Estado da aba SERPRO ────────────────────────────────────────────────────
   const [serproForm, setSerproForm] = useState<SerproFormState>({
@@ -272,20 +273,22 @@ const Settings: React.FC<SettingsProps> = ({ settings, onSave }) => {
     }));
   };
 
-  const handleTestDaily = async () => {
-    if (!formData.dailySummaryNumber) { alert('Preencha um número de WhatsApp primeiro.'); return; }
-    setLoadingTest(true);
+  // ── Microsoft To Do: testar a configuração (salva e abre o login) ──────────
+  const [todoTest, setTodoTest] = useState<string>('');
+  const handleTestTodo = async () => {
+    const clientId = ((formData as any).msTodoClientId || '').trim();
+    if (!clientId) { setTodoTest('Informe o Client ID primeiro.'); return; }
+    setTodoTest('Abrindo o login da Microsoft…');
     try {
-      await api.saveSettings(formData);
-      onSave(formData);
-      await api.triggerDailySummary();
-      alert('Disparo solicitado! Verifique seu WhatsApp.');
+      configureTodo({ clientId, tenant: ((formData as any).msTodoTenant || 'common') as MsTenant });
+      await connectTodo();
+      const acc = await getTodoAccount();
+      setTodoTest(`Funcionou! Conectado como ${acc?.username || 'sua conta'}. Clique em "Salvar Alterações" para valer para todos.`);
     } catch (e: any) {
-      alert('Erro ao disparar resumo: ' + e.message);
-    } finally {
-      setLoadingTest(false);
+      setTodoTest('Falhou: ' + friendlyMsError(e));
     }
   };
+  const todoRedirect = window.location.origin + MS_REDIRECT_PATH;
 
   // ─── Render ─────────────────────────────────────────────────────────────────
   const tabBtn = (id: TabId, label: string, icon: React.ReactNode) => (
@@ -330,7 +333,8 @@ const Settings: React.FC<SettingsProps> = ({ settings, onSave }) => {
             {tabBtn('bindings', 'Vinculações', <LinkIcon className="w-4 h-4" />)}
             {tabBtn('due_dates', 'Vencimentos', <CalendarDays className="w-4 h-4" />)}
             {tabBtn('company_categories', 'Tags Empresas', <Building2 className="w-4 h-4" />)}
-            {tabBtn('daily', 'Resumo Diário', <Clock className="w-4 h-4" />)}
+            {tabBtn('daily', 'Meu WhatsApp', <Smartphone className="w-4 h-4" />)}
+            {tabBtn('mstodo', 'Microsoft To Do', <ListTodo className="w-4 h-4" />)}
             {tabBtn('webhook', 'Portal do Cliente', <Globe className="w-4 h-4" />)}
             {tabBtn('serpro', 'Integra Contador', <ShieldCheck className="w-4 h-4" />)}
           </>}
@@ -667,18 +671,18 @@ const Settings: React.FC<SettingsProps> = ({ settings, onSave }) => {
             </div>
           )}
 
-          {/* ── Resumo Diário ─────────────────────────────────────────────────── */}
+          {/* ── Meu WhatsApp (número pessoal) ───────────────────────────────── */}
           {activeTab === 'daily' && (
             <div className="animate-in fade-in slide-in-from-bottom-2 duration-300 max-w-2xl">
               <div className="mb-6">
                 <h3 className="font-semibold text-gray-800 flex items-center gap-2">
-                  <Smartphone className="w-5 h-5 text-green-600" /> Resumo Diário de Tarefas (WhatsApp)
+                  <Smartphone className="w-5 h-5 text-green-600" /> Meu WhatsApp pessoal
                 </h3>
                 <p className="text-sm text-gray-500">
-                  Configure para receber um resumo automático das suas tarefas pendentes de Segunda a Sexta.
+                  Recebe os lembretes da aba <b>Agendamentos</b> do tipo "Pessoal" e é o número autorizado a conversar com a IA pelo WhatsApp.
                 </p>
               </div>
-              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 space-y-6">
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 space-y-4">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Número do WhatsApp (com DDD)</label>
                   <input
@@ -690,26 +694,74 @@ const Settings: React.FC<SettingsProps> = ({ settings, onSave }) => {
                   />
                   <p className="text-xs text-gray-500 mt-1">Apenas números.</p>
                 </div>
+                <div className="bg-blue-50 p-4 rounded text-sm text-blue-800 border border-blue-100">
+                  O resumo diário de tarefas por WhatsApp foi substituído pelo <b>Microsoft To Do</b>: ele mesmo mostra "Meu Dia" e lembra você no celular, e o sistema avisa no sino quando há tarefas para hoje.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Microsoft To Do ──────────────────────────────────────────────── */}
+          {activeTab === 'mstodo' && (
+            <div className="animate-in fade-in slide-in-from-bottom-2 duration-300 max-w-3xl">
+              <div className="mb-6">
+                <h3 className="font-semibold text-gray-800 flex items-center gap-2">
+                  <ListTodo className="w-5 h-5 text-blue-600" /> Microsoft To Do
+                </h3>
+                <p className="text-sm text-gray-500">
+                  As tarefas do sistema ficam no Microsoft To Do de cada pessoa (celular, Outlook e Windows sincronizados). Cada colaborador entra com a própria conta Microsoft na tela <b>Tarefas</b>; o login acontece no navegador e nada fica salvo no servidor.
+                </p>
+              </div>
+
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 space-y-5">
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1">Horário de Envio</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Client ID (ID do aplicativo)</label>
                   <input
-                    type="time"
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500"
-                    value={formData.dailySummaryTime || '08:00'}
-                    onChange={(e) => setFormData({ ...formData, dailySummaryTime: e.target.value })}
+                    type="text"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="00000000-0000-0000-0000-000000000000"
+                    value={(formData as any).msTodoClientId || ''}
+                    onChange={(e) => setFormData({ ...formData, msTodoClientId: e.target.value.trim() } as any)}
                   />
                 </div>
-                <div className="bg-blue-50 p-4 rounded text-sm text-blue-800 border border-blue-100">
-                  <strong>Como funciona:</strong> No horário definido, o sistema listará todas as tarefas <strong>Pendentes</strong> e <strong>Em Andamento</strong>.
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Tipo de conta</label>
+                  <select
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white outline-none focus:ring-2 focus:ring-blue-500"
+                    value={(formData as any).msTodoTenant || 'common'}
+                    onChange={(e) => setFormData({ ...formData, msTodoTenant: e.target.value } as any)}
+                  >
+                    <option value="common">Pessoal e corporativa (recomendado)</option>
+                    <option value="consumers">Só contas pessoais (Outlook, Hotmail, Live)</option>
+                    <option value="organizations">Só contas corporativas (Microsoft 365)</option>
+                  </select>
+                  <p className="text-xs text-gray-500 mt-1">Precisa bater com o que foi escolhido no registro do app (passo 2).</p>
                 </div>
-                <button
-                  onClick={handleTestDaily}
-                  disabled={loadingTest}
-                  className="w-full flex items-center justify-center gap-2 bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 shadow-lg shadow-green-500/20 font-medium transition-all disabled:opacity-70"
-                >
-                  {loadingTest ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
-                  Disparar Resumo Agora (Teste)
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button onClick={handleTestTodo} className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm font-medium">
+                    <ListTodo className="w-4 h-4" /> Testar conexão
+                  </button>
+                  {todoTest && <span className="text-sm text-gray-700">{todoTest}</span>}
+                </div>
+              </div>
+
+              <div className="mt-6 bg-white border border-gray-200 rounded-lg p-6 text-sm text-gray-700 space-y-3">
+                <p className="font-semibold text-gray-800">Como obter o Client ID (uma vez só, ~5 minutos)</p>
+                <ol className="list-decimal pl-5 space-y-2">
+                  <li>Acesse <a className="text-blue-600 underline" href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">entra.microsoft.com → Registros de aplicativo</a> (ou portal.azure.com → "Registros de aplicativo") e clique em <b>Novo registro</b>.</li>
+                  <li>Nome: <i>Contábil Manager Pro</i>. Em <b>Tipos de conta com suporte</b>, escolha <b>"Contas em qualquer diretório organizacional e contas Microsoft pessoais"</b>.</li>
+                  <li>
+                    Em <b>URI de redirecionamento</b>, escolha a plataforma <b>"Aplicativo de página única (SPA)"</b> e cole:
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="bg-gray-100 px-2 py-1 rounded text-xs break-all">{todoRedirect}</code>
+                      <button onClick={() => navigator.clipboard?.writeText(todoRedirect)} title="Copiar" className="p-1 text-gray-500 hover:text-blue-600"><Copy className="w-4 h-4" /></button>
+                    </div>
+                    <span className="text-xs text-gray-500">Se o sistema também for aberto por outro endereço (ex.: com e sem "www"), adicione os dois.</span>
+                  </li>
+                  <li>Clique em <b>Registrar</b>. Na tela do app, copie o <b>"ID do aplicativo (cliente)"</b> e cole no campo acima.</li>
+                  <li>Em <b>Permissões de API</b>, confirme que há <b>Microsoft Graph → Tasks.ReadWrite</b> e <b>User.Read</b> (delegadas). Se não houver, adicione. Não precisa de segredo/senha do cliente.</li>
+                  <li>Clique em <b>Testar conexão</b>, faça login e depois em <b>Salvar Alterações</b>.</li>
+                </ol>
               </div>
             </div>
           )}

@@ -1,4 +1,4 @@
-import { Company, Task, Document, UserSettings, ScheduledMessage } from '../types';
+import { Company, Document, UserSettings, ScheduledMessage } from '../types';
 
 const API_URL = '/api';
 const TOKEN_KEY = 'cm_auth_token';
@@ -195,10 +195,6 @@ export const api = {
   },
 
   // Trigger Daily Summary Manually
-  triggerDailySummary: async (): Promise<void> => {
-      const res = await fetch(`${API_URL}/trigger-daily-summary`, { method: 'POST', headers: getAuthHeader() });
-      return handleResponse(res);
-  },
 
   // Companies
   getCompanies: async (): Promise<Company[]> => {
@@ -221,29 +217,6 @@ export const api = {
   },
 
   // Tasks (Kanban)
-  syncTasks: async (): Promise<Task[]> => {
-    const res = await fetch(`${API_URL}/tasks/sync`, { headers: getAuthHeader() });
-    return handleResponse(res);
-  },
-
-  getTasks: async (): Promise<Task[]> => {
-    const res = await fetch(`${API_URL}/tasks`, { headers: getAuthHeader() });
-    return handleResponse(res);
-  },
-
-  saveTask: async (task: Partial<Task>): Promise<{ success: boolean; id: number }> => {
-    const res = await fetch(`${API_URL}/tasks`, {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(task),
-    });
-    return handleResponse(res);
-  },
-
-  deleteTask: async (id: number): Promise<void> => {
-    const res = await fetch(`${API_URL}/tasks/${id}`, { method: 'DELETE', headers: getAuthHeader() });
-    return handleResponse(res);
-  },
 
   // Document Status
   getDocumentStatuses: async (competence: string): Promise<any[]> => {
@@ -349,7 +322,6 @@ export const api = {
     const res = await fetch(`${API_URL}/whatsapp/chat-info/${encodeURIComponent(chatId)}`, { headers: getAuthHeader() });
     return handleResponse(res);
   },
-
 
   sendWhatsAppChat: async (payload: { chatId: string, message?: string, media?: File }): Promise<any> => {
     const formData = new FormData();

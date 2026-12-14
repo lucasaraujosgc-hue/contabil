@@ -69,5 +69,8 @@ export function applyUpdate(
   patch: Partial<Conversation> & { chatId: string },
 ): Record<string, Conversation> {
   const prev = map[patch.chatId];
-  return { ...map, [patch.chatId]: { ...(prev || ({} as Conversation)), ...patch } };
+  const merged = { ...(prev || ({} as Conversation)), ...patch };
+  // evento parcial não pode deixar campo obrigatório vazio (o quadro quebrava)
+  if (!Array.isArray(merged.tagIds)) merged.tagIds = [];
+  return { ...map, [patch.chatId]: merged };
 }

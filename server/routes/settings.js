@@ -1,6 +1,5 @@
 import express from 'express';
 import { getDb } from '../db/index.js';
-import { sendDailySummaryToUser } from '../services/whatsappService.js';
 import { isEnvAdmin, getAgentSettings, saveAgentSettings, PERSONAL_SETTING_KEYS } from '../services/agents.js';
 const router = express.Router();
 
@@ -46,21 +45,6 @@ router.post('/settings', async (req, res) => {
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
-    }
-});
-
-// Resumo Diário — só o admin do .env configura e dispara.
-router.post('/trigger-daily-summary', async (req, res) => {
-    if (!isEnvAdmin(req.agent)) return res.status(403).json({ error: 'Somente o administrador pode disparar o resumo.' });
-    try {
-        const result = await sendDailySummaryToUser(req.user);
-        if (result && result.success) {
-            res.json({ success: true });
-        } else {
-            res.status(400).json({ error: result ? result.message : "Falha desconhecida" });
-        }
-    } catch (e) {
-        res.status(500).json({ error: e.message });
     }
 });
 

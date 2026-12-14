@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
-import TaskDashboard from './components/TaskDashboard';
-import Kanban from './components/Kanban';
+import TodoPage from './components/todo/TodoPage';
+import ErrorBoundary from './components/ErrorBoundary';
+import { NotificationProvider, NotificationBell } from './components/notify/NotificationCenter';
 import Companies from './components/Companies';
 import WhatsAppConnect from './components/WhatsAppConnect';
 import Documents from './components/Documents';
@@ -21,6 +22,9 @@ import { DEFAULT_USER_SETTINGS, MOCK_DOCUMENTS } from './constants';
 import { UserSettings, Document, UploadedFile } from './types';
 import { api, auth } from './services/api';
 import { Agent, canSeePage, firstAllowedPage } from './utils/perms';
+import { configureTodo } from './services/msTodo';
+import { onNavigate, openChat } from './services/appNav';
+import { closeLive } from './services/liveEvents';
 
 const App: React.FC = () => {
   // Página pública de ativação de convite — fora do fluxo autenticado.
@@ -64,6 +68,28 @@ const App: React.FC = () => {
     }
   }, [isAuthenticated]);
 
+  // Microsoft To Do: o Client ID vem das configurações globais (admin)
+  useEffect(() => {
+    configureTodo({ clientId: (userSettings as any).msTodoClientId, tenant: (userSettings as any).msTodoTenant });
+  }, [(userSettings as any).msTodoClientId, (userSettings as any).msTodoTenant]);
+
+  // navegação pedida por notificações / links (respeita as permissões)
+  useEffect(() => onNavigate((page) => {
+    if (canSeePage(auth.getAgent(), page)) setActivePage(page);
+  }), []);
+
+  // link direto: /?chat=<id> abre a conversa (vem das tarefas do To Do); /?page=<tela>
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const qs = new URLSearchParams(window.location.search);
+    const chat = qs.get('chat');
+    const page = qs.get('page');
+    if (!chat && !page) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    if (chat) setTimeout(() => openChat(chat), 0);
+    else if (page && canSeePage(auth.getAgent(), page)) setActivePage(page);
+  }, [isAuthenticated]);
+
   const handleLoginSuccess = (token: string, loggedAgent: Agent, remember?: boolean) => {
       auth.set(token, loggedAgent, !!remember);
       setAgent(loggedAgent);
@@ -72,6 +98,7 @@ const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+      closeLive();
       auth.clear();
       setIsAuthenticated(false);
       setAgent(null);
@@ -176,8 +203,8 @@ const App: React.FC = () => {
                  userSettings={userSettings} 
                  onSaveSettings={setUserSettings} 
                />;
-      case 'dashboard':
-        return <TaskDashboard userSettings={userSettings} />;
+      case 'tarefas':
+        return <TodoPage />;
       case 'companies':
         return <Companies 
                  userSettings={userSettings} 
@@ -228,8 +255,10 @@ const App: React.FC = () => {
   };
 
   return (
+    <NotificationProvider agent={agent}>
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       <Sidebar
+        bell={<NotificationBell />}
         activePage={activePage}
         setActivePage={setActivePage}
         isOpen={isSidebarOpen}
@@ -239,10 +268,10 @@ const App: React.FC = () => {
       />
       
       <main className="flex-1 overflow-hidden w-full relative flex flex-col">
-        {activePage !== 'dashboard' && activePage !== 'kanban' && (
+        {activePage !== 'kanban' && (
           <header className="bg-white border-b border-gray-200 px-6 py-4 flex justify-between items-center sticky top-0 z-30 shrink-0">
             <h2 className="text-lg font-semibold text-gray-700 capitalize">
-              {activePage === 'bulksend' ? 'Envio em Massa' : activePage === 'settings' ? 'Usuário' : activePage === 'send' ? 'Envio' : activePage === 'pendencies' ? 'Situação Fiscal' : activePage === 'users' ? 'Usuários' : activePage}
+              {activePage === 'bulksend' ? 'Envio em Massa' : activePage === 'settings' ? 'Usuário' : activePage === 'send' ? 'Envio' : activePage === 'pendencies' ? 'Situação Fiscal' : activePage === 'users' ? 'Usuários' : activePage === 'tarefas' ? 'Tarefas' : activePage}
             </h2>
             <div className="flex items-center gap-4">
                <div className="text-sm text-right hidden sm:block">
@@ -256,19 +285,14 @@ const App: React.FC = () => {
           </header>
         )}
 
-        {activePage === 'dashboard' ? (
-          <div className="flex-1 overflow-hidden">
-            {renderContent()}
-          </div>
-        ) : (
-          <div className="p-6 max-w-7xl mx-auto pb-20 flex-1 overflow-auto w-full">
-            {renderContent()}
-          </div>
-        )}
+        <div className="p-6 max-w-7xl mx-auto pb-20 flex-1 overflow-auto w-full">
+          <ErrorBoundary resetKey={activePage}>{renderContent()}</ErrorBoundary>
+        </div>
       </main>
       
       <AiFab />
     </div>
+    </NotificationProvider>
   );
 };
 

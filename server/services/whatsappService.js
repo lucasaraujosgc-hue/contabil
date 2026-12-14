@@ -133,6 +133,7 @@ export const restartWaClient = (username, reason = '') => {
     if (st.attempts >= MAX_RESTARTS) {
         log(`[WhatsApp Recover] ${username}: ${MAX_RESTARTS} tentativas sem sucesso — parando. Use "Resetar sessão" ou reinicie o serviço.`);
         if (waClients[username]) waClients[username].status = 'error';
+        broadcastWaEvent(username, 'whatsapp_status', { status: 'error', reason: 'reconexão automática esgotada' });
         return;
     }
     st.pending = true;
@@ -143,9 +144,9 @@ export const restartWaClient = (username, reason = '') => {
 
     setTimeout(async () => {
         const old = waClients[username];
-        const sse = old?.sseClients || [];
         try { await killClient(old?.client, 15000); }
         catch (e) { log(`[WhatsApp Recover] erro ao encerrar cliente antigo (ignorado): ${e.message}`); }
+        const sse = waClients[username]?.sseClients || old?.sseClients || [];
         delete waClients[username];
         st.pending = false;
         try {
@@ -696,8 +697,10 @@ export const getWaClientWrapper = (username) => {
             log(`[WhatsApp Event] QR Code gerado para ${username}`);
             QRCode.toDataURL(qr, (err, url) => {
                 if (err) log(`[WhatsApp Event] Erro QR`, err);
+                const wasQr = waClients[username].status === 'generating_qr';
                 waClients[username].qr = url;
                 waClients[username].status = 'generating_qr';
+                if (!wasQr) broadcastWaEvent(username, 'whatsapp_status', { status: 'generating_qr' });
             });
         });
 
@@ -735,6 +738,7 @@ export const getWaClientWrapper = (username) => {
             entry.status = 'connected';
             entry.qr = null;
             entry.info = client.info;
+            broadcastWaEvent(username, 'whatsapp_status', { status: 'connected' });
             if (restartState[username]) restartState[username].attempts = 0; // conectou: zera o contador
 
             // Versão do WhatsApp Web em uso — copie este número pro WA_WEB_VERSION do
@@ -788,6 +792,7 @@ export const getWaClientWrapper = (username) => {
             if (!isCurrent()) return onStale('auth_failure');
             log(`[WhatsApp Event] FALHA DE AUTENTICAÇÃO (${username}): ${msg}`);
             waClients[username].status = 'error';
+            broadcastWaEvent(username, 'whatsapp_status', { status: 'error', reason: 'falha de autenticação' });
         });
 
         client.on('disconnected', (reason) => {
@@ -799,6 +804,7 @@ export const getWaClientWrapper = (username) => {
             e.status = 'disconnected';
             e.info = null;
             e.pairedAt = null;
+            broadcastWaEvent(username, 'whatsapp_status', { status: 'disconnected', reason, willRetry: reason !== 'LOGOUT' });
             readyCount = 0;
             // LOGOUT = sessão encerrada pelo WhatsApp/celular: precisa de QR novo, não adianta religar.
             if (reason !== 'LOGOUT') restartWaClient(username, `disconnected: ${reason}`);
@@ -819,49 +825,3 @@ export const getWaClientWrapper = (username) => {
 };
 
 // --- LOGIC: Send Daily Summary Helper ---
-export const sendDailySummaryToUser = async (user) => {
-    const db = getDb(user);
-    if (!db) return;
-
-    const waWrapper = getWaClientWrapper(user);
-    if (waWrapper.status !== 'connected') {
-        return { success: false, message: 'WhatsApp desconectado' };
-    }
-
-    try {
-        const settingsRow = await db.prepare("SELECT settings FROM user_settings WHERE id = 1").get();
-        if (!settingsRow) return { success: false, message: 'Configurações não encontradas' };
-        
-        const settings = JSON.parse(settingsRow.settings);
-        if (!settings.dailySummaryNumber) return { success: false, message: 'Número para resumo não configurado' };
-
-        const tasks = await db.prepare(
-            `SELECT t.*, c.name as companyName FROM tasks t LEFT JOIN companies c ON t.companyId = c.id WHERE t.status != 'concluida'`
-        ).all();
-
-        if (!tasks || tasks.length === 0) return { success: true, message: 'Nenhuma tarefa pendente' };
-
-        const priorityMap = { 'alta': 1, 'media': 2, 'baixa': 3 };
-        const sortedTasks = tasks.sort((a, b) => (priorityMap[a.priority] || 99) - (priorityMap[b.priority] || 99));
-
-        let message = `*📅 Resumo Diário de Tarefas*\n\nVocê tem *${sortedTasks.length}* tarefas pendentes.\n\n`;
-        sortedTasks.forEach(task => {
-            let icon = task.priority === 'alta' ? '🔴' : task.priority === 'media' ? '🟡' : '🔵';
-            message += `${icon} *${task.title}*\n`;
-            if (task.companyName) message += `   🏢 ${task.companyName}\n`;
-            if (task.dueDate) message += `   📅 Vence: ${task.dueDate}\n`;
-            message += `\n`;
-        });
-        message += `_Gerado automaticamente pelo Contábil Manager Pro_`;
-
-        let number = settings.dailySummaryNumber.replace(/\D/g, '');
-        if (!number.startsWith('55')) number = '55' + number;
-        const chatId = `${number}@c.us`;
-        
-        await safeSendMessage(waWrapper.client, chatId, message);
-        return { success: true, message: 'Enviado com sucesso' };
-    } catch (sendErr) {
-        log(`[Summary] Erro envio`, sendErr);
-        return { success: false, message: 'Erro no envio do WhatsApp' };
-    }
-};

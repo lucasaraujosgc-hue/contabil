@@ -165,8 +165,10 @@ export interface UserSettings {
   categoryKeywords: Record<string, string[]>;
   priorityCategories: string[]; 
   categoryRules: Record<string, CategoryRule>;
-  dailySummaryNumber: string; // Número para receber o resumo das tarefas
-  dailySummaryTime: string; // Horário do envio (ex: "08:00")
+  dailySummaryNumber: string; // WhatsApp pessoal: lembretes "Pessoal" dos Agendamentos + IA por WhatsApp
+  dailySummaryTime?: string; // (legado — o resumo diário de tarefas saiu)
+  msTodoClientId?: string;   // Microsoft To Do: Client ID do app registrado no Azure
+  msTodoTenant?: 'common' | 'consumers' | 'organizations';
   aiEnabled?: boolean; // Ativar/Desativar IA
   companyCategories?: CompanyCategory[];
   waKanban?: WaKanbanState;

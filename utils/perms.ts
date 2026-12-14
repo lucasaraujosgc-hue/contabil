@@ -18,7 +18,7 @@ export interface Agent {
 // activePage -> [aba, ação] exigida. null = aberto a qualquer autenticado.
 export const PAGE_PERMISSION: Record<string, [string, PermAction] | null> = {
   kanban: ['kanban', 'view'],
-  dashboard: ['tasks', 'view'],
+  tarefas: null, // Microsoft To Do — conta pessoal de cada um
   companies: ['companies', 'view'],
   pendencies: ['companies', 'view'],
   documents: ['documents', 'view'],
@@ -49,7 +49,7 @@ export function canSeePage(agent: Agent | null | undefined, page: string): boole
 
 // ordem do menu — usada p/ escolher a primeira página que o colaborador pode ver
 export const PAGE_ORDER = [
-  'kanban', 'dashboard', 'companies', 'pendencies', 'documents',
+  'kanban', 'tarefas', 'companies', 'pendencies', 'documents',
   'upload', 'send', 'bulksend', 'scheduled', 'whatsapp', 'gallery', 'settings', 'users',
 ];
 

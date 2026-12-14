@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { 
-  LayoutDashboard, 
+
   Building2, 
   Users, 
   KanbanSquare, 
@@ -16,7 +16,8 @@ import {
   UserCog,
   LogOut,
   FolderOpen,
-  FileSearch
+  FileSearch,
+  ListTodo
 } from 'lucide-react';
 import { api } from '../services/api';
 import { Agent, canSeePage } from '../utils/perms';
@@ -28,9 +29,10 @@ interface SidebarProps {
   setIsOpen: (isOpen: boolean) => void;
   onLogout?: () => void;
   agent?: Agent | null;
+  bell?: React.ReactNode;   // sino da central de notificações
 }
 
-const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, setIsOpen, onLogout, agent }) => {
+const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, setIsOpen, onLogout, agent, bell }) => {
   const [totalSize, setTotalSize] = useState(0);
 
   useEffect(() => {
@@ -50,7 +52,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, se
 
   const allMenuItems = [
     { id: 'kanban', label: 'Kanban (WhatsApp)', icon: MessageCircle },
-    { id: 'dashboard', label: 'Painel de Tarefas', icon: LayoutDashboard },
+    { id: 'tarefas', label: 'Tarefas (To Do)', icon: ListTodo },
     { id: 'companies', label: 'Empresas', icon: Building2 },
     { id: 'pendencies', label: 'Situação Fiscal', icon: FileSearch },
     { id: 'documents', label: 'Documentos', icon: FileText },
@@ -72,9 +74,12 @@ const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, se
         <span className="font-bold text-primary text-lg flex items-center gap-2">
           <FileText className="w-6 h-6" /> Contábil
         </span>
-        <button onClick={() => setIsOpen(!isOpen)} className="text-gray-600">
-          {isOpen ? <X /> : <Menu />}
-        </button>
+        <div className="flex items-center gap-2">
+          {bell && <div className="[&_button]:text-gray-600 [&_button:hover]:bg-gray-100">{bell}</div>}
+          <button onClick={() => setIsOpen(!isOpen)} className="text-gray-600">
+            {isOpen ? <X /> : <Menu />}
+          </button>
+        </div>
       </div>
 
       {/* Sidebar Container */}
@@ -87,7 +92,8 @@ const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, isOpen, se
           <div className="w-7 h-7 bg-blue-500 rounded-lg flex items-center justify-center">
             <FileText className="w-4 h-4 text-white" />
           </div>
-          <span className="text-lg font-bold tracking-tight">Contábil Pro</span>
+          <span className="text-lg font-bold tracking-tight flex-1">Contábil Pro</span>
+          {bell}
         </div>
 
         <nav className="p-2 space-y-1 mt-14 md:mt-0 flex-1 overflow-y-auto">

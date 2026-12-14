@@ -4,7 +4,6 @@ import aiRouter from './ai.js';
 import authRouter from './auth.js';
 import settingsRouter from './settings.js';
 import companiesRouter from './companies.js';
-import tasksRouter from './tasks.js';
 import scheduledRouter from './scheduledMessages.js';
 import documentsRouter from './documents.js';
 import whatsappRouter from './whatsapp.js';
@@ -25,7 +24,6 @@ export function setupRoutes(app) {
     app.use('/api', documentsRouter);     // /upload, /notify-webhook, /documents/status, /send-documents, /recent-sends, /file-gallery/*
     app.use('/api', settingsRouter);      // /settings, /trigger-daily-summary
     app.use('/api', companiesRouter);
-    app.use('/api', tasksRouter);
     app.use('/api', scheduledRouter);
     app.use('/api', whatsappRouter);
     app.use('/api', kanbanRouter);        // PUT /kanban — colunas/tags/setores (admin)

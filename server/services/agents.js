@@ -14,7 +14,7 @@ export const isEnvAdmin = (agent) =>
 export const PERSONAL_SETTING_KEYS = ['emailSignature', 'whatsappTemplate', 'whatsappFileSignature', 'waSenderName'];
 
 // Abas do sistema com permissão granular (view / edit / create).
-export const PERMISSION_TABS = ['companies', 'documents', 'tasks', 'kanban', 'financeiro', 'settings'];
+export const PERMISSION_TABS = ['companies', 'documents', 'kanban', 'financeiro', 'settings'];
 
 const BLANK_PERM = { view: false, edit: false, create: false };
 
@@ -22,7 +22,6 @@ const BLANK_PERM = { view: false, edit: false, create: false };
 export const DEFAULT_PERMISSIONS = {
     companies: { view: true, edit: false, create: false },
     documents: { view: true, edit: true, create: true },
-    tasks: { view: true, edit: true, create: false },
     kanban: { view: true, edit: true, create: false },
     financeiro: { view: false, edit: false, create: false },
     settings: { view: false, edit: false, create: false },
